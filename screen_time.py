@@ -292,7 +292,7 @@ def in_meeting(config: dict, date: str, now: datetime.datetime) -> bool:
 # ---------------------------------------------------------------------------
 
 def load_state() -> dict:
-    """{"sent": {date: [message kinds]}, "results": {date: {...}}, "started": date}"""
+    """{"sent": {date: [message kinds]}, "results": {date: {...}}, "detox_started": date}"""
     try:
         with open(STATE_PATH) as f:
             return json.load(f)
@@ -374,9 +374,10 @@ class Run:
     def go(self):
         if not QUIET_BEFORE <= self.local.hour < QUIET_FROM:
             return
-        self.state.setdefault("started", self.today)
         steps = []
         if self.cfg["detox_enabled"]:
+            # Days before detox mode was first on never count.
+            self.state.setdefault("detox_started", self.today)
             steps += [self.results, self.checkin]
         if self.cfg["alerts_enabled"]:
             steps.append(self.alerts)
@@ -496,7 +497,7 @@ class Run:
         yesterday. Days the Mac slept through are scored but not announced."""
         results = self.state.setdefault("results", {})
         yesterday = shift(self.today, -1)
-        date = max(self.state["started"], shift(self.today, -6))
+        date = max(self.state["detox_started"], shift(self.today, -6))
         while date <= yesterday:
             if date not in results:
                 # Phone data from a later day shows the phone has uploaded
@@ -547,8 +548,7 @@ def main(args: list) -> int:
     config = common.load_config()
     if "--test" in args:
         send_ntfy(config, "Screen time alerts are on",
-                  "Phone and computer limits, the afternoon check-in and the morning result "
-                  "arrive here.", "white_check_mark")
+                  "Messages from the time tracker arrive here.", "white_check_mark")
         return 0
     if not config.get("screen_time"):
         log.info("screen_time is not set in config.json; nothing to do")
