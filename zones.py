@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Which time zone Matt was in on each day.
+
+lifelog works this out from the Trip Planner and flight times and serves it at
+/api/day-zones: for each date, the zone he was in at 04:00 that morning.
+RescueTime stamps phone time with the phone's own clock, and a "day" follows
+the traveler, so both need it.
+
+config.json:
+    lifelog_url          e.g. https://lifelog.example.com
+    lifelog_token_file   path to a file holding a read token
+
+Without lifelog_url every day is `rescuetime_timezone` (or the caller's
+default), which is right for someone who never changes zone.
+"""
+
+import datetime
+import json
+import logging
+import os
+import urllib.parse
+import urllib.request
+from zoneinfo import ZoneInfo
+
+import common
+
+log = logging.getLogger(__name__)
+
+CACHE_PATH = os.path.join(common.BASE_DIR, "day_zones.json")
+CACHE_HOURS = 6
+UTC = datetime.timezone.utc
+
+
+class ZonesUnavailable(Exception):
+    """lifelog did not answer and no earlier answer covers these days."""
+
+
+def _date(d) -> datetime.date:
+    return d if isinstance(d, datetime.date) else datetime.date.fromisoformat(d)
+
+
+def configured(config: dict) -> bool:
+    url = config.get("lifelog_url")
+    return bool(url) and not str(url).startswith("<")
+
+
+def _fetch(config: dict, first: datetime.date, last: datetime.date) -> dict:
+    with open(os.path.expanduser(config["lifelog_token_file"])) as f:
+        token = f.read().strip()
+    url = (config["lifelog_url"].rstrip("/") + "/api/day-zones?"
+           + urllib.parse.urlencode({"from": first.isoformat(), "to": last.isoformat()}))
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {token}", "User-Agent": common.KIMAI_USER_AGENT})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        got = json.loads(resp.read())["zones"]
+    for name in set(got.values()):
+        ZoneInfo(name)          # an unknown name raises here, not mid-send
+    return got
+
+
+def _load_cache() -> dict:
+    try:
+        with open(CACHE_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(cache: dict):
+    tmp = f"{CACHE_PATH}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(cache, f, indent=1, sort_keys=True)
+    os.replace(tmp, CACHE_PATH)
+
+
+def day_zones(config: dict, first, last, default: str = None) -> dict:
+    """{date_str: zone name} for every day from first to last, inclusive."""
+    first, last = _date(first), _date(last)
+    days = [(first + datetime.timedelta(days=i)).isoformat()
+            for i in range((last - first).days + 1)]
+    if not configured(config):
+        zone = default or config.get("rescuetime_timezone") or common.kimai_timezone(config)
+        return {d: zone for d in days}
+
+    now = datetime.datetime.now(UTC)
+    cache = _load_cache()
+    known = cache.get("zones", {})
+    covered = all(d in known for d in days)
+    try:
+        age = now - datetime.datetime.fromisoformat(cache["fetched_at"])
+        fresh = datetime.timedelta(0) <= age < datetime.timedelta(hours=CACHE_HOURS)
+    except (KeyError, ValueError):
+        fresh = False
+    if covered and fresh:
+        return {d: known[d] for d in days}
+    try:
+        lo = min(first, now.date() - datetime.timedelta(days=30))
+        hi = max(last, now.date() + datetime.timedelta(days=3))
+        got = _fetch(config, lo, hi)
+        _save_cache({"fetched_at": now.isoformat(), "zones": got})
+        return {d: got[d] for d in days}
+    except Exception as e:
+        if covered:
+            log.warning(f"lifelog time zones unavailable ({e}); using the last answer")
+            return {d: known[d] for d in days}
+        raise ZonesUnavailable(f"no time zone for {first} to {last}: {e}") from e
+
+
+def system_zone() -> str:
+    """The Mac's current zone name, or None when it can't be read."""
+    path = os.path.realpath("/etc/localtime")
+    return path.split("zoneinfo/", 1)[1] if "zoneinfo/" in path else None
+
+
+def to_utc(clock: datetime.datetime, zone: str) -> datetime.datetime:
+    """A naive local clock time as naive UTC, the way the logs store times."""
+    return clock.replace(tzinfo=ZoneInfo(zone)).astimezone(UTC).replace(tzinfo=None)
+
+
+def day_bounds_utc(config: dict, date_str: str, default: str = None) -> tuple:
+    """Naive-UTC (start, end) of the local day. It ends where the next one
+    starts, so days across a zone change neither overlap nor leave a gap."""
+    day = _date(date_str)
+    after = day + datetime.timedelta(days=1)
+    z = day_zones(config, day, after, default)
+    midnight = datetime.time.min
+    return (to_utc(datetime.datetime.combine(day, midnight), z[day.isoformat()]),
+            to_utc(datetime.datetime.combine(after, midnight), z[after.isoformat()]))
+
+
+# On a day the zone changes, the phone's clock jumps somewhere in it. The jump
+# is taken to sit in a quiet stretch at least this long: the phone is off or
+# unused in the air.
+MIN_SWITCH_GAP = datetime.timedelta(minutes=60)
+DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
+
+
+def place_clocks(clocks: list, zone: str, next_zone: str) -> dict:
+    """{clock: naive UTC} for one day's phone clock times (naive datetimes).
+
+    `zone` is where the day started and `next_zone` where the next one did.
+    When they differ, the switch goes in the longest quiet stretch after 04:00
+    that keeps the times in order; with none, the whole day keeps `zone`, which
+    is a day that ended before the flight landed."""
+    clocks = sorted(set(clocks))
+    before = {c: to_utc(c, zone) for c in clocks}
+    if zone == next_zone:
+        return before
+    after = {c: to_utc(c, next_zone) for c in clocks}
+    gaps = sorted(((b - a, a, b) for a, b in zip(clocks, clocks[1:])
+                   if a.time() >= DAY_STARTS and b - a >= MIN_SWITCH_GAP),
+                  key=lambda g: (-g[0], g[1]))
+    for _gap, last, first in gaps:
+        if after[first] > before[last]:
+            return {c: before[c] if c <= last else after[c] for c in clocks}
+    return before

@@ -39,11 +39,7 @@ import urllib.request
 import webbrowser
 
 import common
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover
-    ZoneInfo = None
+import zones
 
 log = logging.getLogger(__name__)
 
@@ -130,13 +126,15 @@ def _parse_rfc3339(ts: str) -> datetime.datetime:
 
 
 def _day_window_utc(date_str: str, config: dict):
-    """Return (timeMin, timeMax) RFC3339 strings bounding the local calendar day."""
-    day = datetime.date.fromisoformat(date_str)
-    tzname = common.kimai_timezone(config)
-    tz = ZoneInfo(tzname) if ZoneInfo is not None else datetime.timezone.utc
-    start = datetime.datetime(day.year, day.month, day.day, tzinfo=tz)
-    end = start + datetime.timedelta(days=1)
-    return start.astimezone(datetime.timezone.utc).isoformat(), end.astimezone(datetime.timezone.utc).isoformat()
+    """Return (timeMin, timeMax) RFC3339 strings bounding the calendar day
+    where Matt was, so a meeting falls on the same day as the logs around it."""
+    try:
+        start, end = zones.day_bounds_utc(config, date_str, common.kimai_timezone(config))
+    except zones.ZonesUnavailable as e:
+        log.warning(f"{e}; reading {date_str} as a {common.kimai_timezone(config)} day")
+        home = {"kimai_timezone": common.kimai_timezone(config)}
+        start, end = zones.day_bounds_utc(home, date_str)
+    return start.isoformat() + "+00:00", end.isoformat() + "+00:00"
 
 
 # ---------------------------------------------------------------------------

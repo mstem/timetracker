@@ -1,0 +1,264 @@
+"""Tests for screen_time.py. No network: days, trips and sending are fakes.
+
+Run: python3 -m unittest discover tests
+"""
+import datetime
+import json
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import screen_time as st  # noqa: E402
+import tracker  # noqa: E402
+
+D = datetime.datetime
+CFG = {"rescuetime_timezone": "Asia/Jakarta"}
+SOCIAL, MAPS = "General Social Networking", "Maps & Regional"
+
+
+def entry(date, hhmm, mins, app="Instagram", cat=SOCIAL, source="android"):
+    """An entry starting at a Jakarta clock time."""
+    start = D.strptime(f"{date} {hhmm}", "%Y-%m-%d %H:%M") - datetime.timedelta(hours=7)
+    end = start + datetime.timedelta(minutes=mins)
+    return {"source": source, "app": app, "category": cat, "seconds": mins * 60,
+            "key": f"{source}:{app.lower()}",
+            "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "end": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def mac(date, hhmm, mins, app="Code"):
+    return entry(date, hhmm, mins, app, None, "app")
+
+
+class FakeTrips:
+    def __init__(self, travel=(), trip=()):
+        self.travel, self.trip = set(travel), set(trip)
+
+    def on_trip(self, d):
+        return d in self.trip
+
+    def travel_day(self, d):
+        return d in self.travel
+
+
+class FakePersonal:
+    def entries(self, computer):
+        return [e for e in computer if e["app"] == "YouTube"]
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        self.days, self.out, self.state, self.trips = {}, [], {}, FakeTrips()
+        self.settings, self.meeting, self.broken = {}, False, False
+
+    def at(self, stamp):
+        local = D.strptime(stamp, "%Y-%m-%d %H:%M")
+
+        def send(title, body, tag):
+            if self.broken:
+                raise OSError("down")
+            self.out.append((title, body))
+
+        self.out = []
+        st.Run({**CFG, "screen_time": self.settings}, local, local - datetime.timedelta(hours=7),
+               self.state, lambda d: self.days.get(d, st.Day(d, [], [])), send, self.trips,
+               FakePersonal(), lambda: self.meeting).go()
+        return [t for t, _ in self.out]
+
+    def put(self, date, phone=(), computer=()):
+        self.days[date] = st.Day(date, list(phone), list(computer))
+
+
+class Limits(Case):
+    def test_phone_limit_once_a_day(self):
+        self.put("2009-12-22", [entry("2009-12-22", "07:00", 299)])
+        self.assertEqual(self.at("2009-12-22 13:00"), [])
+        self.put("2009-12-22", [entry("2009-12-22", "07:00", 302)])
+        self.assertEqual(self.at("2009-12-22 13:00"), ["Phone: 5h02 today"])
+        self.assertIn("Phone data up to 12:02. Most used: Instagram, 5h02.", self.out[0][1])
+        self.assertEqual(self.at("2009-12-22 13:30"), [])
+
+    def test_total_counts_shared_time_once(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "06:00", 240)], [mac(d, "08:00", 300)])
+        self.assertEqual(self.days[d].total_minutes(), 420)
+        self.assertEqual(self.at(f"{d} 13:30"), [])
+        self.put(d, [entry(d, "06:00", 240)], [mac(d, "08:00", 360)])
+        self.assertEqual(self.at(f"{d} 14:00"), ["Phone and computer: 8h today"])
+
+    def test_time_after_now_does_not_count(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "07:00", 600)])
+        self.assertEqual(self.at(f"{d} 11:30"), [])
+
+    def test_quiet_hours(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "00:00", 400)])
+        self.assertEqual(self.at(f"{d} 08:59"), [])
+        self.assertEqual(self.at(f"{d} 21:00"), [])
+        self.assertEqual(self.at(f"{d} 09:05"), ["Phone: 6h40 today"])
+
+    def test_held_during_a_meeting_then_sent(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "06:00", 310)])
+        self.meeting = True
+        self.assertEqual(self.at(f"{d} 13:05"), [])
+        self.meeting = False
+        self.assertEqual(self.at(f"{d} 13:35"), ["Phone: 5h10 today"])
+
+    def test_a_failed_message_is_tried_again(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "06:00", 310)])
+        self.broken = True
+        self.assertEqual(self.at(f"{d} 13:05"), [])
+        self.broken = False
+        self.assertEqual(self.at(f"{d} 13:35"), ["Phone: 5h10 today"])
+
+    def test_flying_west_over_the_same_date_sends_nothing_twice(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "06:00", 310)])
+        self.at(f"{d} 13:05")
+        self.assertEqual(self.at(f"{d} 09:05"), [])
+
+    def test_switched_off(self):
+        d = "2009-12-22"
+        self.put(d, [entry(d, "06:00", 310)])
+        self.settings = {"alerts_enabled": False, "detox_enabled": False}
+        self.assertEqual(self.at(f"{d} 14:05"), [])
+
+
+class Checkin(Case):
+    def test_ahead(self):
+        self.put("2009-12-20", [entry("2009-12-20", "09:00", 180), entry("2009-12-20", "20:00", 60)])
+        self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])
+        self.assertEqual(self.at("2009-12-21 14:05"), ["1h20 less than yesterday"])
+        self.assertIn("by 14:05: 1h40, against 3h yesterday", self.out[0][1])
+        self.assertEqual(self.at("2009-12-21 14:35"), [])
+
+    def test_behind(self):
+        self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
+        self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])
+        self.assertEqual(self.at("2009-12-21 14:05"), ["40m more than yesterday"])
+
+    def test_only_in_the_afternoon(self):
+        self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
+        self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])
+        self.assertEqual(self.at("2009-12-21 13:35"), [])
+        self.assertEqual(self.at("2009-12-21 18:05"), [])
+
+    def test_none_on_a_travel_day_and_the_next_skips_over_it(self):
+        self.trips = FakeTrips(travel={"2009-12-22"})
+        self.put("2009-12-21", [entry("2009-12-21", "09:00", 120)])
+        self.put("2009-12-22", [entry("2009-12-22", "09:00", 10)])
+        self.put("2009-12-23", [entry("2009-12-23", "09:00", 60)])
+        self.assertEqual(self.at("2009-12-22 14:05"), [])
+        self.assertEqual(self.at("2009-12-23 14:05"), ["1h less than Monday"])
+
+    def test_work_never_counts_and_maps_do_not_on_a_trip(self):
+        d = "2009-12-21"
+        day = st.Day(d, [entry(d, "09:00", 60), entry(d, "11:00", 30, "Maps", MAPS)],
+                     [mac(d, "09:30", 120), mac(d, "13:00", 45, "YouTube")])
+        self.assertEqual(st.detox_minutes(day, FakePersonal(), False), 135)
+        self.assertEqual(st.detox_minutes(day, FakePersonal(), True), 105)
+
+
+class Results(Case):
+    def play(self, **mins):
+        """Phone minutes for days in December, keyed d20=..., started on d20."""
+        self.state.setdefault("started", "2009-12-20")
+        for k, m in mins.items():
+            d = f"2009-12-{k[1:]}"
+            self.put(d, [entry(d, "09:00", m)] if m else [])
+
+    def test_win_and_streak(self):
+        self.play(d19=400, d20=300, d21=290)
+        self.assertEqual(self.at("2009-12-21 09:05"), ["Yesterday was a win"])
+        self.assertIn("5h of phone and personal computer time, 1h40 less than the day before. "
+                      "Streak: 1 day.", self.out[0][1])
+        self.assertEqual(self.at("2009-12-22 09:05"), ["Yesterday was a win"])
+        self.assertIn("Streak: 2 days.", self.out[0][1])
+
+    def test_loss_ends_the_streak(self):
+        self.play(d19=400, d20=300, d21=310)
+        self.at("2009-12-21 09:05")
+        self.assertEqual(self.at("2009-12-22 09:05"), ["Yesterday: 5h10"])
+        self.assertEqual(st.streak(self.state["results"]), 0)
+
+    def test_under_the_floor_wins_whatever_the_day_before(self):
+        self.play(d19=100, d20=179)
+        self.at("2009-12-21 09:05")
+        self.assertIn("1h19 more than the day before. Streak: 1 day. You stayed under 3h.",
+                      self.out[0][1])
+
+    def test_travel_day_holds_the_streak(self):
+        self.play(d19=400, d20=300, d21=600, d22=290)
+        self.trips = FakeTrips(travel={"2009-12-21"})
+        self.at("2009-12-21 09:05")
+        self.assertEqual(self.at("2009-12-22 09:05"), [])
+        self.at("2009-12-23 09:05")
+        self.assertIn("10m less than Sunday. Streak: 2 days.", self.out[0][1])
+
+    def test_no_phone_data_is_no_win_and_may_still_arrive(self):
+        self.play(d19=400, d20=0)
+        self.assertEqual(self.at("2009-12-21 09:05"), [])
+        self.assertNotIn("2009-12-20", self.state["results"])
+        self.play(d20=300)
+        self.assertEqual(self.at("2009-12-21 11:05"), ["Yesterday was a win"])
+        self.play(d21=0, d22=290)
+        self.at("2009-12-23 09:05")
+        self.assertIsNone(self.state["results"]["2009-12-21"]["win"])
+
+    def test_nothing_before_the_first_day(self):
+        self.put("2009-12-20", [entry("2009-12-20", "09:00", 300)])
+        self.assertEqual(self.at("2009-12-21 09:05"), [])
+
+    def test_days_slept_through_are_scored_not_announced(self):
+        self.play(d19=400, d20=390, d21=380, d22=370)
+        self.assertEqual(self.at("2009-12-23 09:05"), ["Yesterday was a win"])
+        self.assertIn("Streak: 3 days.", self.out[0][1])
+
+    def test_a_treat_after_every_third_win(self):
+        self.settings = {"rewards": ["massage", "cinema"]}
+        self.play(d19=400, d20=390, d21=380, d22=370)
+        self.at("2009-12-22 09:05")
+        self.assertNotIn("Treat", self.out[0][1])
+        self.at("2009-12-23 09:05")
+        self.assertIn("Treat earned: massage.", self.out[0][1])
+
+
+class TripDays(unittest.TestCase):
+    def test_moves_and_zone_changes_are_travel_days(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2010-01-18", "legs": [
+                {"start_date": "2009-12-17", "end_date": "2009-12-22"}]}]}, f)
+            f.flush()
+            z = {"2010-02-01": "Europe/Lisbon", "2010-02-02": "Europe/Lisbon", "2010-02-03": "Europe/Paris"}
+            with mock.patch.object(st.zones, "day_zones", side_effect=lambda c, a, b: {
+                    k: v for k, v in z.items() if a <= k <= b} or {a: "Asia/Jakarta"}):
+                t = st.Trips({"screen_time": {"trips_file": f.name}})
+                got = [t.travel_day(d) for d in
+                       ("2009-12-20", "2009-12-22", "2009-12-23", "2010-02-01", "2010-02-02")]
+                self.assertEqual(got, [False, True, False, False, True])
+                self.assertTrue(t.on_trip("2009-12-20"))
+                self.assertFalse(t.on_trip("2010-02-01"))
+
+
+class CurrentSession(unittest.TestCase):
+    def test_written_by_the_tracker_and_read_while_recent(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(tracker, "CURRENT_FILE", os.path.join(tmp, "c.json")):
+            now = D(2009, 12, 22, 5, 0)
+            a = tracker.ActivityState(source="app", app="Code", window="w", url=None, key="app:code")
+            tracker.write_current(a, now - datetime.timedelta(minutes=30), now)
+            self.assertEqual(st.current_session(now)[0]["seconds"], 1800)
+            self.assertEqual(st.current_session(now + datetime.timedelta(minutes=6)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

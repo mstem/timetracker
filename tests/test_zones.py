@@ -1,0 +1,153 @@
+"""Tests for zones.py and the placing of phone time. No network.
+
+Run: python3 -m unittest discover tests
+"""
+import datetime
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import android_sync  # noqa: E402
+import calendar_sync  # noqa: E402
+import zones  # noqa: E402
+
+LIS, JKT, NYC, TYO = "Europe/Lisbon", "Asia/Jakarta", "America/New_York", "Asia/Tokyo"
+CFG = {"lifelog_url": "https://lifelog.test", "lifelog_token_file": "/nope",
+       "rescuetime_api_key": "k", "kimai_timezone": LIS, "min_duration_seconds": {"android": 1}}
+D = datetime.datetime
+
+
+def span(first, last, zone_at):
+    """{date: zone} from first to last; zone_at is [(from date, zone)]."""
+    out, d, end = {}, datetime.date.fromisoformat(first), datetime.date.fromisoformat(last)
+    while d <= end:
+        out[d.isoformat()] = [z for f, z in zone_at if f <= d.isoformat()][-1]
+        d += datetime.timedelta(days=1)
+    return out
+
+
+TRIP = span("2009-11-20", "2010-01-25", [
+    ("2009-11-20", LIS), ("2009-11-26", NYC), ("2009-11-29", LIS),
+    ("2009-12-16", JKT), ("2010-01-17", TYO), ("2010-01-19", LIS)])
+
+
+class ZonesCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = mock.patch.object(zones, "CACHE_PATH", os.path.join(self.tmp.name, "z.json"))
+        p.start()
+        self.addCleanup(p.stop)
+        f = mock.patch.object(zones, "_fetch",
+                              side_effect=lambda c, a, b: dict(TRIP))
+        self.fetch = f.start()
+        self.addCleanup(f.stop)
+        s = mock.patch.object(zones, "system_zone", return_value=LIS)
+        self.system = s.start()
+        self.addCleanup(s.stop)
+
+
+class DayZones(ZonesCase):
+    def test_without_lifelog_every_day_is_the_configured_zone(self):
+        got = zones.day_zones({"rescuetime_timezone": JKT}, "2009-12-01", "2009-12-02")
+        self.assertEqual(got, {"2009-12-01": JKT, "2009-12-02": JKT})
+        self.fetch.assert_not_called()
+
+    def test_an_answer_is_reused(self):
+        zones.day_zones(CFG, "2009-12-16", "2009-12-17")
+        zones.day_zones(CFG, "2009-12-16", "2009-12-17")
+        self.assertEqual(self.fetch.call_count, 1)
+
+    def test_an_old_answer_is_refreshed_and_survives_an_outage(self):
+        zones.day_zones(CFG, "2009-12-16", "2009-12-17")
+        cache = zones._load_cache()
+        cache["fetched_at"] = "2009-01-01T00:00:00+00:00"
+        zones._save_cache(cache)
+        self.fetch.side_effect = OSError("down")
+        got = zones.day_zones(CFG, "2009-12-16", "2009-12-17")
+        self.assertEqual(got["2009-12-16"], JKT)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_an_outage_with_no_earlier_answer_raises(self):
+        self.fetch.side_effect = OSError("down")
+        with self.assertRaises(zones.ZonesUnavailable):
+            zones.day_zones(CFG, "2009-12-16", "2009-12-17")
+
+    def test_days_meet_across_a_zone_change(self):
+        for a, b in (("2009-12-15", "2009-12-16"), ("2010-01-18", "2010-01-19")):
+            self.assertEqual(zones.day_bounds_utc(CFG, a)[1], zones.day_bounds_utc(CFG, b)[0])
+
+    def test_calendar_day_is_the_day_where_he_was(self):
+        self.assertEqual(calendar_sync._day_window_utc("2009-12-18", CFG),
+                         ("2009-12-17T17:00:00+00:00", "2009-12-18T17:00:00+00:00"))
+
+    def test_calendar_falls_back_to_the_kimai_day(self):
+        self.fetch.side_effect = OSError("down")
+        self.assertEqual(calendar_sync._day_window_utc("2009-12-18", CFG)[0],
+                         "2009-12-18T00:00:00+00:00")
+
+
+class PhoneTimes(ZonesCase):
+    def place(self, day, *hhmm, now=D(2010, 3, 1)):
+        fields = [f"{day}T{t}:00" for t in hhmm]
+        got = android_sync.place_buckets(fields, CFG, now=now)
+        return [got[f].strftime("%d %H:%M") for f in fields]
+
+    def test_at_home(self):
+        self.assertEqual(self.place("2009-12-10", "09:00", "23:55"), ["10 09:00", "10 23:55"])
+
+    def test_away(self):
+        self.assertEqual(self.place("2009-12-22", "09:00", "23:55"), ["22 02:00", "22 16:55"])
+
+    def test_flight_day_that_ends_before_landing_keeps_the_zone_it_started_in(self):
+        self.assertEqual(self.place("2009-12-15", "00:10", "14:50", "20:50", "23:50"),
+                         ["15 00:10", "15 14:50", "15 20:50", "15 23:50"])
+
+    def test_flight_east_switches_in_the_quiet_stretch(self):
+        with mock.patch.dict(TRIP, {"2009-12-15": LIS, "2009-12-16": TYO}):
+            self.assertEqual(self.place("2009-12-15", "01:00", "07:00", "08:00", "20:00", "21:00"),
+                             ["15 01:00", "15 07:00", "15 08:00", "15 11:00", "15 12:00"])
+
+    def test_flight_west_switches_in_the_quiet_stretch(self):
+        self.assertEqual(self.place("2009-11-25", "00:20", "09:00", "10:00", "14:00", "15:00"),
+                         ["25 00:20", "25 09:00", "25 10:00", "25 19:00", "25 20:00"])
+
+    def test_the_night_before_a_flight_is_not_the_switch(self):
+        got = self.place("2009-11-25", "00:20", "07:00", "09:00", "12:00", "15:00")
+        self.assertEqual(got[1], "25 07:00")
+
+    def test_a_placement_in_the_future_uses_the_macs_zone(self):
+        self.system.return_value = JKT
+        now = D(2009, 12, 10, 5, 0)     # noon in Jakarta on a day planned as Lisbon
+        self.assertEqual(self.place("2009-12-10", "09:00", "11:55", now=now),
+                         ["10 02:00", "10 04:55"])
+
+    def test_no_zone_that_fits_raises(self):
+        with self.assertRaises(ValueError):
+            self.place("2009-12-10", "12:00", now=D(2009, 12, 10, 5, 0))
+
+    def test_entries_carry_the_placed_times(self):
+        rows = [{"Date": "2009-12-22T09:00:00", "Time Spent (seconds)": 120,
+                 "Activity": "Instagram for Android", "Category": "General Social Networking"}]
+        with mock.patch.object(android_sync, "FUTURE_SLACK", datetime.timedelta(days=9999)):
+            e = android_sync.rows_to_entries(rows, CFG)[0]
+        self.assertEqual((e["start"], e["end"]), ("2009-12-22T02:00:00Z", "2009-12-22T02:02:00Z"))
+
+    def test_a_zone_outage_leaves_the_day_unfetched(self):
+        self.fetch.side_effect = OSError("down")
+        rows = [{"Date": "2009-12-22T09:00:00", "Time Spent (seconds)": 120, "Activity": "X"}]
+        with mock.patch.object(android_sync, "fetch_rows", return_value=rows), \
+                mock.patch.object(android_sync, "write_day") as write, \
+                mock.patch.object(android_sync, "load_day", return_value=[]), \
+                self.assertLogs(android_sync.log, "ERROR"):
+            self.assertEqual(android_sync.sync_day({**CFG, "android_sync_enabled": True},
+                                                   "2009-12-22"), [])
+        write.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
