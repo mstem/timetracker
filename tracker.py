@@ -270,6 +270,14 @@ def load_entries(path: str) -> list:
     return []
 
 
+def mac_intervals(date_str: str) -> list:
+    """Mac time logged for the day and the ones either side. The Mac dates its
+    logs by its own zone, which on a trip may not be the phone's."""
+    day = datetime.date.fromisoformat(date_str)
+    return [iv for i in (-1, 0, 1) for iv in entry_intervals(load_entries(
+        os.path.join(LOGS_DIR, f"{day + datetime.timedelta(days=i)}.json")))]
+
+
 def write_current(activity: ActivityState, start: datetime.datetime, now: datetime.datetime):
     """Share the session in progress. Best effort: capture never waits on it."""
     entry = {
@@ -608,7 +616,8 @@ def _send_android(config: dict, date_str: str, mac_entries: list, meetings: list
         return 0, 0, has_android_data(date_str)
 
     before = sum(e["seconds"] for e in phone)
-    phone = subtract_intervals(phone, entry_intervals(mac_entries) + list(meetings))
+    phone = subtract_intervals(phone, entry_intervals(mac_entries) + mac_intervals(date_str)
+                               + list(meetings))
     after = sum(e["seconds"] for e in phone)
     if before != after:
         log.info(f"Android: clipped {(before - after) // 60}m of {before // 60}m "

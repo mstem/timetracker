@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import android_sync  # noqa: E402
 import calendar_sync  # noqa: E402
+import tracker  # noqa: E402
 import zones  # noqa: E402
 
 LIS, JKT, NYC, TYO = "Europe/Lisbon", "Asia/Jakarta", "America/New_York", "Asia/Tokyo"
@@ -175,6 +176,15 @@ class PhoneTimes(ZonesCase):
         write.assert_not_called()
 
 
+class MacLogs(unittest.TestCase):
+    def test_reads_the_days_either_side(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tracker, "LOGS_DIR", tmp):
+            with open(os.path.join(tmp, "2009-12-21.json"), "w") as f:
+                json.dump([{"start": "2009-12-21T19:00:00Z", "end": "2009-12-21T19:30:00Z", "seconds": 1800}], f)
+            self.assertEqual(len(tracker.mac_intervals("2009-12-22")), 1)
+            self.assertEqual(tracker.mac_intervals("2009-12-24"), [])
+
+
 class LifelogDown(unittest.TestCase):
     def test_one_failure_is_not_repeated_on_every_call(self):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -253,12 +263,32 @@ class MeetingsOnce(ZonesCase):
         self.sync("2009-12-23", D(2009, 12, 23, 15))
         self.assertEqual(len(self.posts), 2)
 
-    def test_a_meeting_in_the_next_window_is_trimmed_now_and_posted_then(self):
+    def test_a_meeting_the_evening_before_a_flight_is_trimmed_and_posted_once(self):
         evening = D(2009, 12, 15, 18)       # Lisbon; the 16th starts at 17:00Z
-        got = self.sync("2009-12-15", evening)
-        self.assertEqual((len(got), self.posts), (1, []))
-        self.sync("2009-12-16", evening)
+        self.assertEqual(len(self.sync("2009-12-15", evening)), 1)
+        self.assertEqual(len(self.sync("2009-12-16", evening)), 1)
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_neighbor_read_on_the_home_day_leaves_no_gap(self):
+        late = D(2009, 12, 23, 2)           # the evening of the 22nd in New York
+        with mock.patch.object(zones, "day_zones", side_effect=zones.ZonesUnavailable("down")):
+            real = zones.day_bounds_utc
+            home = lambda c, d, default=None: (D.fromisoformat(d), D.fromisoformat(d) + datetime.timedelta(days=1)) \
+                if "lifelog_url" not in c else real(c, d, default)
+            with mock.patch.object(zones, "day_bounds_utc", side_effect=home):
+                self.sync("2009-12-22", late)
+        self.assertEqual(self.posts, [])
+        with mock.patch.dict(TRIP, {d: "America/New_York" for d in ("2009-12-23", "2009-12-24")}):
+            self.sync("2009-12-23", late)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_meeting_still_to_come_is_not_posted(self):
+        soon = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(minutes=5)
+        with mock.patch.object(calendar_sync, "_day_window_utc", return_value=(
+                (soon - datetime.timedelta(days=1)).isoformat() + "+00:00",
+                (soon + datetime.timedelta(days=1)).isoformat() + "+00:00")):
+            self.sync(soon.date().isoformat(), soon)
+        self.assertEqual(self.posts, [])
 
     def test_strict_stops_when_an_account_cannot_be_read(self):
         with mock.patch.object(calendar_sync, "_load_tokens", return_value=[{"refresh_token": "t"}]), \

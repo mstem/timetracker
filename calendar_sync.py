@@ -369,8 +369,14 @@ def sync_day(config: dict, date_str: str) -> list:
     around = qualifying_meetings(config, date_str, days_around=1)
     if not around:
         return []
-    begin, finish = (_parse_rfc3339(t) for t in _day_window_utc(date_str, config))
-    meetings = [m for m in around if m["end"] > begin and m["start"] < finish]
+    # The local day and the Kimai user's: a neighboring day may have been read
+    # as the latter while lifelog was down, and no meeting may fall between.
+    # One in both days' windows is posted once, after it has ended.
+    windows = [[_parse_rfc3339(t) for t in _day_window_utc(date_str, c)]
+               for c in (config, {"kimai_timezone": common.kimai_timezone(config)})]
+    begin, finish = min(w[0] for w in windows), max(w[1] for w in windows)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    meetings = [m for m in around if begin < m["end"] <= now and m["start"] < finish]
     intervals = [(m["start"], m["end"]) for m in around]
     if not meetings:
         return intervals

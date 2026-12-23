@@ -272,7 +272,7 @@ def in_meeting(config: dict, date: str, now: datetime.datetime) -> bool:
         return False
     try:
         return any(m["start"] <= now < m["end"]
-                   for m in calendar_sync.qualifying_meetings(config, date))
+                   for m in calendar_sync.qualifying_meetings(config, date, days_around=1))
     except Exception as e:
         log.warning(f"Could not check the calendar ({e}); sending anyway")
         return False
@@ -321,7 +321,8 @@ class Run:
     delivers a message or raises; both are passed in so a pass can be replayed."""
 
     def __init__(self, config, local_now, now, state, fetch, send, trips, personal,
-                 meeting=lambda: False):
+                 meeting=lambda: False, save=lambda state: None):
+        self._save = save
         self.config, self.cfg = config, settings(config)
         self.local, self.now, self.state = local_now, now, state
         self.today = day_str(local_now.date())
@@ -357,6 +358,7 @@ class Run:
             log.error(f"{kind}: not delivered ({e}); will retry")
             return False
         self.state["sent"].setdefault(self.today, []).append(kind)
+        self._save(self.state)      # now: a run cut short must not send it twice
         log.info(f"{kind}: sent {title!r}")
         return True
 
@@ -559,7 +561,8 @@ def main(args: list) -> int:
                   send=show if dry else lambda *m: send_ntfy(config, *m),
                   trips=Trips(config),
                   personal=lambda: Personal(config, settings(config)["personal_customers"]),
-                  meeting=lambda: in_meeting(config, today, now))
+                  meeting=lambda: in_meeting(config, today, now),
+                  save=(lambda s: None) if dry else save_state)
         if dry:
             day = run.day(today).until(now)
             print(f"{today} {local:%H:%M}  phone {hm(day.phone_minutes())}, computer "

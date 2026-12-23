@@ -82,15 +82,15 @@ def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
     was = config["rescuetime_timezone"]
     old = android_sync.load_day(date)
     new = replaced(old, was, z, z_next, zones.lands_on(config, date))
-    mac = tracker.entry_intervals(
+    mac_then = tracker.entry_intervals(
         tracker.load_entries(os.path.join(common.LOGS_DIR, f"{date}.json")))
 
     def meetings(cfg):
         return [(m["start"], m["end"]) for m in calendar_sync.qualifying_meetings(
             cfg, date, days_around=1, strict=True)]
 
-    before = groups(old, mac + meetings({**config, "lifelog_url": None}))
-    after = groups(new, mac + meetings(config))
+    before = groups(old, mac_then + meetings({**config, "lifelog_url": None}))
+    after = groups(new, tracker.mac_intervals(date) + meetings(config))
     rows = kimai_entries(config, date)
     plan = {"date": date, "zone": z, "zone_next": z_next, "entries": new, "move": [], "delete": [],
             "add": [], "same": 0, "unmatched": [], "rows": rows}

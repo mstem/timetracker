@@ -97,6 +97,15 @@ class Limits(Case):
         self.put(d, [entry(d, "07:00", 600)])
         self.assertEqual(self.at(f"{d} 11:30"), [])
 
+    def test_a_sent_message_is_on_disk_before_the_next_step(self):
+        d, saved = "2009-12-22", []
+        self.put(d, [entry(d, "06:00", 310)])
+        local = D(2009, 12, 22, 13, 5)
+        st.Run(CFG, local, local - datetime.timedelta(hours=7), {},
+               lambda x: self.days.get(x, st.Day(x, [], [])), lambda *m: None, self.trips,
+               FakePersonal(), lambda: False, save=lambda s: saved.append(json.dumps(s))).go()
+        self.assertIn('"phone"', saved[0])
+
     def test_quiet_hours(self):
         d = "2009-12-22"
         self.put(d, [entry(d, "00:00", 400)])
