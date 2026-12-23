@@ -133,6 +133,10 @@ class PhoneTimes(ZonesCase):
         self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20", "2009-12-30")],
                          [False, True, True, True])
         self.assertFalse(zones.lands_on({}, "2009-12-16"))
+        with open(path, "w") as f:
+            f.write("{")
+        with self.assertRaises(zones.ZonesUnavailable):
+            zones.lands_on(config, "2009-12-16")
 
     def test_short_flight_east_switches_in_the_quiet_stretch(self):
         with mock.patch.dict(TRIP, {"2009-12-16": "Europe/Paris"}):
@@ -280,6 +284,16 @@ class MeetingsOnce(ZonesCase):
         self.assertEqual(self.posts, [])
         with mock.patch.dict(TRIP, {d: "America/New_York" for d in ("2009-12-23", "2009-12-24")}):
             self.sync("2009-12-23", late)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_meeting_running_when_its_day_was_sent_is_posted_the_next_day(self):
+        self.sync("2009-12-23", D(2009, 12, 22, 14))
+        self.sync("2009-12-24", D(2009, 12, 22, 14))
+        self.assertEqual(self.posts, ["2009-12-22T14:00:00"])
+
+    def test_one_edited_after_its_day_was_sent_is_not_posted_the_next_day(self):
+        self.sync("2009-12-22", D(2009, 12, 22, 14))
+        self.sync("2009-12-23", D(2009, 12, 22, 14, 15))
         self.assertEqual(len(self.posts), 1)
 
     def test_a_meeting_still_to_come_is_not_posted(self):

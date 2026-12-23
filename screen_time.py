@@ -227,18 +227,27 @@ def detox_minutes(day: Day, personal, on_trip: bool) -> float:
 class Trips:
     def __init__(self, config: dict):
         self.config = config
-        self.spans, self.moves = [], set()
-        for t in zones.trips(config):
-            self.spans.append((t["start_date"], t["end_date"]))
+        self.spans = self.moves = None
+
+    def _load(self):
+        """Read on first use, so that a bad file stops only what needs it."""
+        if self.spans is not None:
+            return
+        self.moves, spans = set(), []
+        for t in zones.trips(self.config):
+            spans.append((t["start_date"], t["end_date"]))
             for part in [t] + t["legs"]:
                 self.moves |= {part["start_date"], part.get("end_date")}
+        self.spans = spans
 
     def on_trip(self, date: str) -> bool:
+        self._load()
         return any(a <= date <= b for a, b in self.spans)
 
     def travel_day(self, date: str) -> bool:
         """A day that changes zone, or starts or ends a stop. The zones are
         those at 04:00, so a change during a day shows in the next one's."""
+        self._load()
         z = zones.day_zones(self.config, date, shift(date, 1))
         return date in self.moves or len(set(z.values())) > 1
 

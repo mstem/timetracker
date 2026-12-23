@@ -335,6 +335,19 @@ class CurrentSession(unittest.TestCase):
             self.assertEqual(st.current_session(now), [])
 
 
+class BadTripsFile(Case):
+    def test_stops_detox_mode_and_not_the_limits(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            f.write("{")
+            f.flush()
+            self.trips = st.Trips({"trips_file": f.name})
+            self.put("2009-12-21", [entry("2009-12-21", "09:00", 60)])
+            self.put("2009-12-22", [entry("2009-12-22", "07:00", 420)])
+            self.state["started"] = "2009-12-21"
+            self.assertEqual(self.at("2009-12-22 14:05"), ["Phone: 7h today"])
+            self.assertEqual(self.state["results"], {})
+
+
 class PersonalTime(unittest.TestCase):
     def test_a_context_app_is_filed_with_the_work_around_it(self):
         d = "2009-12-22"

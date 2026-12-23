@@ -149,7 +149,8 @@ DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
 
 def trips(config: dict) -> list:
     """The trips in `trips_file`, with the legs that have a start.
-    Empty when there is no file or it can't be read."""
+    Empty when none is set. Raises when the file can't be read: a wrong guess
+    about a travel day would be kept."""
     path = config.get("trips_file")
     if not path:
         return []
@@ -160,8 +161,7 @@ def trips(config: dict) -> list:
         return [{**t, "legs": [leg for leg in t.get("legs") or [] if leg.get("start_date")]}
                 for t in found if t.get("start_date") and t.get("end_date")]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        log.warning(f"Trips file unreadable ({e})")
-        return []
+        raise ZonesUnavailable(f"trips file {path} unreadable: {type(e).__name__}: {e}") from e
 
 
 def lands_on(config: dict, date_str: str) -> bool:
