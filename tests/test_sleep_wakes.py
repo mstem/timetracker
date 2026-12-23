@@ -29,6 +29,11 @@ class Machine:
 
     def play(self, script):
         for kind, seconds in script:
+            if kind == "keypress":
+                self.mono += 0.5
+                self.wall += real.timedelta(seconds=0.5)
+                self.last_input = self.mono
+                continue
             if kind in ("asleep", "stalled"):
                 self.wall += real.timedelta(seconds=seconds)
                 if kind == "stalled":
@@ -114,6 +119,18 @@ class SleepWakes(unittest.TestCase):
         spans = logged([("typing", 60), ("asleep", 900), ("typing", 10),
                         ("untouched", 300)])
         self.assertAlmostEqual(spans[1], 310, delta=6)
+
+    def test_short_sleeps_between_wakes_are_not_logged(self):
+        spans = logged([("typing", 600), ("asleep", 900), ("untouched", 44),
+                        ("asleep", 50), ("untouched", 44), ("asleep", 50),
+                        ("untouched", 44)])
+        self.assertEqual(len(spans), 1)
+
+    def test_the_keypress_that_wakes_the_mac_counts(self):
+        spans = logged([("typing", 60), ("asleep", 900), ("keypress", 0),
+                        ("untouched", 400)], app="zoom.us", source="app")
+        self.assertEqual(len(spans), 2)
+        self.assertAlmostEqual(spans[1], 400, delta=6)
 
     def test_a_slow_send_does_not_wait_for_input(self):
         """The machine stayed awake, so a call with no input keeps counting."""
