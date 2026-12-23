@@ -27,8 +27,23 @@
 
   "android_sync_enabled": false,
   "rescuetime_api_key": "<optional — enables Android tracking, from https://www.rescuetime.com/rtx/settings/api/key_management (Data API key, leave 'Allow queries from' blank)>",
-  "rescuetime_timezone": "<the timezone set in your RescueTime account, e.g. Europe/Lisbon. Required when android_sync_enabled is true. Not the same setting as kimai_timezone>",
+  "lifelog_url": "<optional — a lifelog server whose /api/day-zones gives the timezone you were in each day, for people who travel>",
+  "lifelog_token_file": "<path to a file holding a lifelog read token>",
+  "trips_file": "<with lifelog_url: JSON file of trips with start_date, end_date and legs, to tell the day a long flight lands>",
+  "rescuetime_timezone": "<your phone's timezone, e.g. Europe/Lisbon. Required when android_sync_enabled is true and lifelog_url is not set. Not the same setting as kimai_timezone>",
   "android_sync_delay_minutes": 45,
+
+  "screen_time": {
+    "alerts_enabled": true,
+    "detox_enabled": true,
+    "phone_limit_minutes": 300,
+    "total_limit_minutes": 480,
+    "win_floor_minutes": 180,
+    "rewards": [],
+    "personal_customers": ["Life"],
+    "ntfy_env_file": "<path to a file with NTFY_URL and NTFY_TOKEN>",
+    "ntfy_topic": "screen-time"
+  },
 
   "blocked_apps": [],
   "blocked_domains": [],

@@ -89,6 +89,17 @@ echo "  Send now: python3 $SCRIPT_DIR/tracker.py --send-today"
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
+# Optional: screen time alerts
+# ---------------------------------------------------------------------------
+if python3 -c "
+import json, sys
+c = json.load(open('$SCRIPT_DIR/config.json')).get('screen_time') or {}
+sys.exit(0 if c.get('ntfy_env_file') and not c['ntfy_env_file'].startswith('<') else 1)
+" 2>/dev/null; then
+    "$SCRIPT_DIR/install_screen_time.sh"
+fi
+
+# ---------------------------------------------------------------------------
 # Optional: watchdogs that alert via Telegram if the tracker stops working
 # ---------------------------------------------------------------------------
 echo ""

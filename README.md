@@ -294,9 +294,9 @@ The free RescueTime "Lite" plan serves the API this uses. Its two-week history c
    **Allow queries from** blank: it is an IP allowlist, and a laptop's public IP
    changes, which would break the sync silently.
 4. In `config.json` set `rescuetime_api_key`, `android_sync_enabled: true`, and
-   `rescuetime_timezone` to **the timezone configured in your RescueTime account**.
-   That is a different setting from `kimai_timezone` and there is deliberately no
-   fallback between them: guessing wrong shifts every phone entry by hours.
+   `rescuetime_timezone` to **your phone's timezone**. That is a different setting from
+   `kimai_timezone` and there is deliberately no fallback between them: guessing wrong
+   shifts every phone entry by hours. If you travel, see [Trips](#trips).
 5. Create the Kimai projects the category table needs:
 
    ```bash
@@ -324,6 +324,22 @@ everything. Use `--link` when an app belongs to one project.
 
 Every phone entry is tagged `android` in Kimai, so phone time can be filtered out of
 any report. `blocked_apps` covers Android app names too.
+
+### Trips
+
+RescueTime stamps phone time with the phone's own clock and doesn't say which zone that
+was. With `lifelog_url` and `lifelog_token_file` set, `zones.py` asks lifelog which
+timezone you were in on each day, from your trip schedule and flights, and uses it
+instead of `rescuetime_timezone`. The last answer is kept in `day_zones.json` for when
+lifelog is down. Calendar meetings use the same local days.
+
+On a day the zone changes, the switch is placed in the longest quiet stretch of phone use
+after 04:00, so that day is approximate. After a long flight
+east, set `trips_file` too (a JSON file of trips with `start_date`, `end_date` and `legs`):
+without it the day the flight lands is read on the departure clock. A placement that would put phone use in the
+future is rejected in favor of the Mac's own zone.
+
+Kimai keeps showing every entry in your Kimai user's timezone.
 
 ### No double counting
 
@@ -358,6 +374,35 @@ late has its phone batch added then, without re-sending or duplicating anything.
 the phone genuinely wasn't used stores an empty log, so it settles rather than being
 retried. If the data never arrives, the phone source is closed once the day passes
 RescueTime's two-week history, with an error saying that time is lost.
+
+## Screen time alerts (optional)
+
+`screen_time.py` runs every 30 minutes and sends messages to an [ntfy](https://ntfy.sh)
+topic, at most one of each per day and only between 09:00 and 21:00 local time:
+
+| Message | When |
+|---|---|
+| Phone limit | phone time passes `phone_limit_minutes` |
+| Total limit | phone plus computer time passes `total_limit_minutes`; time on both counts once |
+| Detox check-in | from 14:00, today so far against the last comparable day at the same time |
+| Detox result | from 09:00, whether yesterday was a win, and the streak |
+
+A message waits while a calendar meeting with other guests is under way.
+
+Detox mode counts phone time plus computer time filed under `personal_customers` in Kimai.
+A day is a win when that is below the day before, or below `win_floor_minutes`. Days that
+change zone or place (from `trips_file`) have no result, and the streak holds. On a trip,
+maps and travel apps don't count. Every third win names the next entry in `rewards`.
+
+Fill in the `screen_time` section of `config.json`, then:
+
+```bash
+python3 screen_time.py --dry-run   # today's figures and any message, nothing sent
+python3 screen_time.py --test      # send one test message
+./install_screen_time.sh           # start the 30-minute schedule
+```
+
+`alerts_enabled` and `detox_enabled` switch each half off without a restart.
 
 ## Privacy / blocklist
 
@@ -397,7 +442,7 @@ All keys below are optional and have built-in defaults — omit any you don't ne
 ```
 
 - **`min_duration_seconds`**: how long an activity must stay focused before it's logged at all, per source. Terminal logs almost instantly; Chrome and other apps default to 60s to avoid noise from quick tab/window flicks. The `android` entry works differently: RescueTime reports in fixed five-minute buckets, so the minimum applies to an app's **daily total** rather than to one span, and a phone app under 120s for the whole day is skipped.
-- **`android_sync_enabled` / `rescuetime_api_key` / `rescuetime_timezone` / `android_sync_delay_minutes`**: phone tracking, see [Android tracking](#android-tracking-optional). `rescuetime_timezone` is required when the sync is on and is **not** interchangeable with `kimai_timezone`.
+- **`android_sync_enabled` / `rescuetime_api_key` / `rescuetime_timezone` / `android_sync_delay_minutes`**: phone tracking, see [Android tracking](#android-tracking-optional). `rescuetime_timezone` is required when the sync is on without `lifelog_url` and is **not** interchangeable with `kimai_timezone`.
 - **`generic_domains`**: Chrome domains that are pure auth infrastructure — a sign-in screen never carries project signal, so these are never even sent to Claude. These are exact matches (unlike `blocked_domains`/`video_domains`, which also match subdomains), so `accounts.google.com` won't swallow `docs.google.com` or `calendar.google.com` — those still get classified normally when the tab title names something specific. Search engines (`google.com`, etc.) are deliberately **not** in this list by default — their titles can carry real signal — but note the tradeoff: the mapping key is per-domain, so a single confident match caches and applies to every future search on that domain too, including unrelated ones. Add search domains back to `generic_domains` yourself if that risk isn't worth it for you.
 
 ## Watchdogs (optional)
@@ -463,6 +508,8 @@ timetracker/
 ├── migrate_clockify_to_kimai.py # one-off: mirror a Clockify workspace into Kimai
 ├── common.py                   # shared config/Kimai/Anthropic/mapping helpers
 ├── check_clockify_mapping.py  # optional Claude Code hook
+├── zones.py                   # which timezone you were in each day
+├── screen_time.py             # screen time alerts and detox mode, sent to ntfy
 ├── notify_telegram.sh         # shared Telegram-send helper
 ├── watchdog_process.sh        # alerts if the tracker daemon isn't running
 ├── watchdog_health.sh         # alerts if today's log has gone stale

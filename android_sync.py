@@ -28,7 +28,9 @@ Day-to-day (tracker.py calls sync_day itself; these are for inspection):
 
 Requires in config.json:
     rescuetime_api_key      Data API key, https://www.rescuetime.com/rtx/settings/api/key_management
-    rescuetime_timezone     the timezone set in your RescueTime account (NOT kimai_timezone)
+    lifelog_url, lifelog_token_file   where to look up the zone of each day (zones.py)
+    rescuetime_timezone     the phone's timezone, used when lifelog_url is not set
+                            (NOT kimai_timezone)
     android_sync_enabled    true
 """
 
@@ -43,11 +45,7 @@ import urllib.parse
 import urllib.request
 
 import common
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover
-    ZoneInfo = None
+import zones
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +55,8 @@ RESCUETIME_USER_AGENT = common.KIMAI_USER_AGENT
 # RescueTime buckets minute-resolution data into fixed five-minute slots; this
 # is the most granular view the API offers.
 BUCKET_SECONDS = 300
+# Clock differences between phone, RescueTime and Mac.
+FUTURE_SLACK = datetime.timedelta(minutes=10)
 
 # RescueTime Category -> where that time belongs in Kimai, as
 # (categories, customer name, project name). Existing projects are reused
@@ -92,29 +92,32 @@ _NAME_PREFIX = "mobile - "
 # Fetching
 # ---------------------------------------------------------------------------
 
-def _require(config: dict):
-    """Return (api_key, tzname), or (None, None) with a reason logged."""
+def _api_key(config: dict):
     key = config.get("rescuetime_api_key", "")
     if not key or str(key).startswith("<"):
         log.error("rescuetime_api_key is not set; skipping Android sync")
-        return None, None
+        return None
+    return key
+
+
+def _zone_known(config: dict) -> bool:
+    """True when phone times can be placed. Deliberately no fallback to
+    kimai_timezone: that mirrors the Kimai user's setting and is a different
+    thing from the phone's zone, so falling back would silently shift every
+    phone entry by hours."""
     tzname = config.get("rescuetime_timezone")
-    if not tzname or str(tzname).startswith("<"):
-        # Deliberately no fallback to kimai_timezone: that mirrors the Kimai
-        # user's setting (America/New_York here) and is a different thing from
-        # the RescueTime account timezone, so falling back would silently shift
-        # every phone entry by hours.
-        log.error("rescuetime_timezone is not set; skipping Android sync "
-                  "(it must match your RescueTime account timezone, and is NOT kimai_timezone)")
-        return None, None
-    return key, tzname
+    if zones.configured(config) or (tzname and not str(tzname).startswith("<")):
+        return True
+    log.error("neither lifelog_url nor rescuetime_timezone is set; skipping Android sync "
+              "(rescuetime_timezone is the phone's timezone, NOT kimai_timezone)")
+    return False
 
 
 def fetch_rows(config: dict, date_str: str) -> list:
     """Return RescueTime's mobile activity rows for one day, as list of dicts
     keyed by the API's own row_headers (never by fixed column position)."""
-    key, _ = _require(config)
-    if not key:
+    key = _api_key(config)
+    if not key or not _zone_known(config):
         return []
     params = {
         "key": key,
@@ -158,18 +161,43 @@ def android_app_name(activity: str) -> str:
     return s
 
 
-def _bucket_start_utc(date_field: str, tzname: str) -> datetime.datetime:
-    """RescueTime timestamps a bucket in the account's own timezone. Return the
-    naive-UTC equivalent, matching how tracker.py stores times."""
-    local = datetime.datetime.strptime(date_field, "%Y-%m-%dT%H:%M:%S")
-    if ZoneInfo is None:
-        return local
-    try:
-        aware = local.replace(tzinfo=ZoneInfo(tzname))
-    except Exception:
-        log.warning(f"Unknown rescuetime_timezone {tzname!r}; treating timestamps as UTC")
-        return local
-    return aware.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+def _clock(date_field: str) -> datetime.datetime:
+    return datetime.datetime.strptime(date_field, "%Y-%m-%dT%H:%M:%S")
+
+
+def place_buckets(date_fields: list, config: dict, now: datetime.datetime = None) -> dict:
+    """{RescueTime Date: naive UTC start} for one day's buckets.
+
+    RescueTime stamps a bucket with the clock of the phone, wherever it was,
+    and says nothing about the zone. The zone comes from the trip schedule. A
+    placement that puts phone use in the future is wrong, so then the Mac's
+    own zone is tried (a trip changed at short notice), and failing that this
+    raises: no phone time is better than phone time at the wrong hours."""
+    if not date_fields:
+        return {}
+    now = now or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    clocks = {f: _clock(f) for f in set(date_fields)}
+    day = min(clocks.values()).date()
+    after = day + datetime.timedelta(days=1)
+    z = zones.day_zones(config, day, after)
+    tries = [(z[day.isoformat()], z[after.isoformat()])]
+    landed = len(set(tries[0])) > 1 and zones.lands_on(config, day.isoformat())
+    here = zones.system_zone()
+    if here:
+        tries.append((here, here))
+        noon = datetime.datetime.combine(day, datetime.time(12))
+        if (now - noon < datetime.timedelta(days=2)
+                and zones.to_utc(noon, here) not in [zones.to_utc(noon, x) for x in tries[0]]):
+            log.warning(f"Android: the Mac is on {here} and the trip schedule says "
+                        f"{tries[0][0]} for {day}; going by the schedule")
+    for zone, next_zone in tries:
+        placed = zones.place_clocks(list(clocks.values()), zone, next_zone, landed)
+        if max(placed.values()) <= now + FUTURE_SLACK:
+            if (zone, next_zone) != tries[0]:
+                log.warning(f"Android: {day} read in the Mac's zone {zone}; the trip "
+                            f"schedule's {tries[0][0]} puts phone use in the future")
+            return {f: placed[c] for f, c in clocks.items()}
+    raise ValueError(f"phone times for {day} fall in the future in every zone tried: {tries}")
 
 
 def _stamp(dt: datetime.datetime) -> str:
@@ -178,9 +206,8 @@ def _stamp(dt: datetime.datetime) -> str:
 
 
 def rows_to_entries(rows: list, config: dict) -> list:
-    """Convert RescueTime rows into tracker-shaped log entries."""
-    _, tzname = _require(config)
-    if not tzname:
+    """Convert one day of RescueTime rows into tracker-shaped log entries."""
+    if not _zone_known(config):
         return []
 
     configured = config.get("min_duration_seconds", {})
@@ -213,8 +240,9 @@ def rows_to_entries(rows: list, config: dict) -> list:
         by_bucket[r.get("Date")].append(r)
 
     entries = []
+    starts = place_buckets(list(by_bucket), config)
     for date_field in sorted(by_bucket):
-        cursor = _bucket_start_utc(date_field, tzname)
+        cursor = starts[date_field]
         for r in sorted(by_bucket[date_field],
                         key=lambda x: -int(x.get("Time Spent (seconds)") or 0)):
             seconds = int(r.get("Time Spent (seconds)") or 0)

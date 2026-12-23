@@ -43,6 +43,10 @@ BASE_DIR = common.BASE_DIR
 LOGS_DIR = common.LOGS_DIR
 SENT_FILE = os.path.join(BASE_DIR, "sent_dates.json")
 LOG_FILE = os.path.join(BASE_DIR, "tracker.log")
+# The session in progress, for screen_time.py: a session reaches the day's log
+# only when it ends. Kept out of LOGS_DIR, where every .json file is a day.
+CURRENT_FILE = os.path.join(BASE_DIR, "current_session.json")
+CURRENT_INTERVAL = 30  # seconds between writes of it
 POLL_INTERVAL = 2  # seconds
 MIN_ENTRY_SECONDS = 5  # hardcoded final floor when aggregating for send — not a tuning knob
 KIMAI_CHECK_INTERVAL = 60  # seconds between Kimai active-timesheet API checks
@@ -266,6 +270,52 @@ def load_entries(path: str) -> list:
     return []
 
 
+def mac_intervals(date_str: str) -> list:
+    """Mac time logged for the day and the ones either side. The Mac dates its
+    logs by its own zone, which on a trip may not be the phone's."""
+    day = datetime.date.fromisoformat(date_str)
+    out = []
+    for i in (-1, 0, 1):
+        path = os.path.join(LOGS_DIR, f"{day + datetime.timedelta(days=i)}.json")
+        # Never raises: the caller has already sent the Mac's half of the day,
+        # and a failure now would send it again.
+        try:
+            out += entry_intervals(load_entries(path))
+        except (OSError, ValueError, KeyError) as e:
+            log.warning(f"{path} unreadable ({e}); phone time isn't trimmed against it")
+    return out
+
+
+def write_current(activity: ActivityState, start: datetime.datetime, now: datetime.datetime):
+    """Share the session in progress. Best effort: capture never waits on it."""
+    entry = {
+        "source": activity.source,
+        "app": activity.app,
+        "window": activity.window,
+        "url": activity.url,
+        "key": activity.key,
+        "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "seconds": int((now - start).total_seconds()),
+    }
+    try:
+        tmp = CURRENT_FILE + ".tmp"
+        # Titles and URLs: readable by this user only, like logs/.
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(entry, f)
+        os.replace(tmp, CURRENT_FILE)
+    except OSError as e:
+        log.debug(f"Could not write {CURRENT_FILE}: {e}")
+
+
+def clear_current():
+    """The session in progress was logged or dropped."""
+    try:
+        os.remove(CURRENT_FILE)
+    except OSError:
+        pass
+
+
 def append_activity(path: str, activity: ActivityState, start: datetime.datetime,
                      end: datetime.datetime, min_duration: int):
     duration = int((end - start).total_seconds())
@@ -282,8 +332,11 @@ def append_activity(path: str, activity: ActivityState, start: datetime.datetime
         "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seconds": duration,
     })
-    with open(path, "w") as f:
+    # Replaced whole: screen_time.py may be reading it.
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(entries, f, indent=2)
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +627,8 @@ def _send_android(config: dict, date_str: str, mac_entries: list, meetings: list
         return 0, 0, has_android_data(date_str)
 
     before = sum(e["seconds"] for e in phone)
-    phone = subtract_intervals(phone, entry_intervals(mac_entries) + list(meetings))
+    phone = subtract_intervals(phone, entry_intervals(mac_entries) + mac_intervals(date_str)
+                               + list(meetings))
     after = sum(e["seconds"] for e in phone)
     if before != after:
         log.info(f"Android: clipped {(before - after) // 60}m of {before // 60}m "
@@ -771,7 +825,7 @@ def cmd_sync_android(date_str: str):
         # without this the command reports an idle phone for a day it never
         # asked about.
         print('android_sync_enabled is false in config.json — nothing was fetched. '
-              'Set it to true (and set rescuetime_api_key and rescuetime_timezone) first.')
+              'Set it to true (and set rescuetime_api_key, and lifelog_url or rescuetime_timezone) first.')
         return
     entries = android_sync.sync_day(config, date_str)
     if not entries:
@@ -903,11 +957,13 @@ class Tracker:
             path = log_path_for(self.current_date)
             min_duration = self._min_duration_for(self.current_activity.source)
             append_activity(path, self.current_activity, self.activity_start, now, min_duration)
+            clear_current()
         self.current_activity = None
         self.activity_start = None
 
     def _discard_current(self):
         """Discard the current activity without logging it."""
+        clear_current()
         self.current_activity = None
         self.activity_start = None
 
@@ -1001,6 +1057,7 @@ class Tracker:
         self._send_missed_days()
         last_retry = datetime.datetime.utcnow()
         last_tick = datetime.datetime.utcnow()
+        last_shared = datetime.datetime.min
 
         while True:
             now = datetime.datetime.utcnow()
@@ -1071,6 +1128,10 @@ class Tracker:
                     self.current_activity = activity
                     self.activity_start = now
                     log.debug(f"Activity focus: '{activity.key}' ({activity.window})")
+
+            if self.current_activity and (now - last_shared).total_seconds() >= CURRENT_INTERVAL:
+                last_shared = now
+                write_current(self.current_activity, self.activity_start, now)
 
             time.sleep(POLL_INTERVAL)
 
