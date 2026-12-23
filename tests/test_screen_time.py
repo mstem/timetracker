@@ -212,7 +212,7 @@ class Checkin(Case):
 class Results(Case):
     def play(self, **mins):
         """Phone minutes for days in December, keyed d20=..., started on d20."""
-        self.state.setdefault("started", "2009-12-20")
+        self.state.setdefault("detox_started", "2009-12-20")
         for k, m in mins.items():
             d = f"2009-12-{k[1:]}"
             self.put(d, [entry(d, "09:00", m)] if m else [])
@@ -261,6 +261,16 @@ class Results(Case):
         self.assertEqual(self.at("2009-12-23 09:05"), ["Yesterday was a win"])
         self.assertIsNone(self.state["results"]["2009-12-21"]["win"])
 
+    def test_days_with_only_the_limits_on_do_not_count(self):
+        self.play(d19=400, d20=390, d21=380, d22=370)
+        self.state.clear()
+        self.settings = {"detox_enabled": False}
+        self.at("2009-12-20 09:05")
+        self.settings = {}
+        self.assertEqual(self.at("2009-12-22 09:05"), [])
+        self.assertEqual(self.at("2009-12-23 09:05"), ["Yesterday was a win"])
+        self.assertIn("Streak: 1 day.", self.out[0][1])
+
     def test_nothing_before_the_first_day(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 300)])
         self.assertEqual(self.at("2009-12-21 09:05"), [])
@@ -281,7 +291,7 @@ class Results(Case):
     def test_a_treat_earned_on_an_unannounced_day_is_named_next_time(self):
         self.settings = {"rewards": ["massage", "cinema"]}
         self.play(d18=410, d19=400, d20=390, d21=380, d22=370)
-        self.state["started"] = "2009-12-19"
+        self.state["detox_started"] = "2009-12-19"
         self.at("2009-12-21 09:05")
         self.at("2009-12-23 09:05")
         self.assertIn("Treat earned: massage.", self.out[0][1])
@@ -348,7 +358,7 @@ class BadTripsFile(Case):
             self.trips = st.Trips({"trips_file": f.name})
             self.put("2009-12-21", [entry("2009-12-21", "09:00", 60)])
             self.put("2009-12-22", [entry("2009-12-22", "07:00", 420)])
-            self.state["started"] = "2009-12-21"
+            self.state["detox_started"] = "2009-12-21"
             self.assertEqual(self.at("2009-12-22 14:05"), ["Phone: 7h today"])
             self.assertEqual(self.state["results"], {})
 
