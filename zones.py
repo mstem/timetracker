@@ -51,11 +51,14 @@ def _fetch(config: dict, first: datetime.date, last: datetime.date) -> dict:
            + urllib.parse.urlencode({"from": first.isoformat(), "to": last.isoformat()}))
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}", "User-Agent": common.KIMAI_USER_AGENT})
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=8) as resp:
         got = json.loads(resp.read())["zones"]
     for name in set(got.values()):
         ZoneInfo(name)          # an unknown name raises here, not mid-send
     return got
+
+
+_retry_after = None    # no new request to lifelog before this, after one failed
 
 
 def _load_cache() -> dict:
@@ -93,13 +96,19 @@ def day_zones(config: dict, first, last, default: str = None) -> dict:
         fresh = False
     if covered and fresh:
         return {d: known[d] for d in days}
+    global _retry_after
     try:
+        # Callers run inside the capture loop, which must not wait on every call.
+        if _retry_after and now < _retry_after:
+            raise OSError("no answer a moment ago")
         lo = min(first, now.date() - datetime.timedelta(days=30))
         hi = max(last, now.date() + datetime.timedelta(days=3))
         got = _fetch(config, lo, hi)
         _save_cache({"fetched_at": now.isoformat(), "zones": got})
         return {d: got[d] for d in days}
     except Exception as e:
+        if not _retry_after or now >= _retry_after:
+            _retry_after = now + datetime.timedelta(minutes=5)
         if covered:
             log.warning(f"lifelog time zones unavailable ({e}); using the last answer")
             return {d: known[d] for d in days}
@@ -139,28 +148,26 @@ DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
 
 
 def trips(config: dict) -> list:
-    """The trips in `screen_time.trips_file`, with dated legs only. Empty when
-    there is no file or it can't be read."""
+    """The trips in `screen_time.trips_file`, with the legs that have a start.
+    Empty when there is no file or it can't be read."""
     path = (config.get("screen_time") or {}).get("trips_file")
     if not path:
         return []
 
-    def dated(part):
-        return isinstance(part, dict) and part.get("start_date") and part.get("end_date")
-
     try:
         with open(os.path.expanduser(path)) as f:
             found = json.load(f)["trips"]
-        return [{**t, "legs": [leg for leg in t.get("legs") or [] if dated(leg)]}
-                for t in found if dated(t)]
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [{**t, "legs": [leg for leg in t.get("legs") or [] if leg.get("start_date")]}
+                for t in found if t.get("start_date") and t.get("end_date")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         log.warning(f"Trips file unreadable ({e})")
         return []
 
 
 def lands_on(config: dict, date_str: str) -> bool:
-    """True when a stop of a trip starts on this day."""
-    return any(leg["start_date"] == date_str for t in trips(config) for leg in t["legs"])
+    """True when a stop starts or a trip ends on this day."""
+    return any(date_str == t["end_date"] or any(leg["start_date"] == date_str for leg in t["legs"])
+               for t in trips(config))
 
 
 def place_clocks(clocks: list, zone: str, next_zone: str, landed: bool = False) -> dict:

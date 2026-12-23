@@ -38,6 +38,7 @@ TRIP = span("2009-11-20", "2010-01-25", [
 
 class ZonesCase(unittest.TestCase):
     def setUp(self):
+        zones._retry_after = None
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         p = mock.patch.object(zones, "CACHE_PATH", os.path.join(self.tmp.name, "z.json"))
@@ -127,8 +128,8 @@ class PhoneTimes(ZonesCase):
             json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2009-12-30", "legs": [
                 {"start_date": "2009-12-16", "end_date": "2009-12-30"}, {"start_date": "2009-12-20"}]}]}, f)
         config = {"screen_time": {"trips_file": path}}
-        self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20")],
-                         [False, True, False])
+        self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20", "2009-12-30")],
+                         [False, True, True, True])
         self.assertFalse(zones.lands_on({}, "2009-12-16"))
 
     def test_short_flight_east_switches_in_the_quiet_stretch(self):
@@ -173,6 +174,35 @@ class PhoneTimes(ZonesCase):
         write.assert_not_called()
 
 
+class LifelogDown(unittest.TestCase):
+    def test_one_failure_is_not_repeated_on_every_call(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(zones, "CACHE_PATH", os.path.join(tmp, "z.json")), \
+                mock.patch.object(zones, "_retry_after", None), \
+                mock.patch.object(zones, "configured", return_value=True), \
+                mock.patch.object(zones, "_fetch", side_effect=OSError("down")) as fetch:
+            for _ in range(3):
+                with self.assertRaises(zones.ZonesUnavailable):
+                    zones.day_zones({}, "2009-12-22", "2009-12-23")
+            self.assertEqual(fetch.call_count, 1)
+
+
+class RepairDay(unittest.TestCase):
+    def test_names_only_the_entries_kimai_refused(self):
+        import fix_phone_zones as fix
+        plan = {"date": "2009-12-22", "move": [], "delete": [], "entries": [],
+                "add": [(k, {"start": "s", "seconds": 60}) for k in ("a", "b")]}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(fix, "BACKUP_DIR", tmp), \
+                mock.patch.object(fix.shutil, "copy2"), \
+                mock.patch.object(fix.android_sync, "write_day"), \
+                mock.patch.object(fix.android_sync, "load_categories", return_value={}), \
+                mock.patch.object(fix.common, "load_project_mappings", return_value={}), \
+                mock.patch.object(fix.tracker, "_post_groups",
+                                  side_effect=lambda c, d, g, r, tags: (0, 1) if "b" in g else (1, 0)):
+            self.assertEqual(fix.apply_day({}, plan), [("b", "s", 60)])
+
+
 class MeetingsOnce(ZonesCase):
     def setUp(self):
         super().setUp()
@@ -211,6 +241,11 @@ class MeetingsOnce(ZonesCase):
         self.sync("2009-12-22", D(2009, 12, 22, 14))
         self.sync("2009-12-22", D(2009, 12, 22, 14, 15))
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_meeting_put_off_by_a_day_is_posted_on_its_new_day(self):
+        self.sync("2009-12-22", D(2009, 12, 22, 15))
+        self.sync("2009-12-23", D(2009, 12, 23, 15))
+        self.assertEqual(len(self.posts), 2)
 
     def test_a_long_day_keeps_both_dates_of_a_daily_series(self):
         def event(day, moved=0):

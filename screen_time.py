@@ -212,7 +212,7 @@ class Trips:
         for t in zones.trips(config):
             self.spans.append((t["start_date"], t["end_date"]))
             for part in [t] + t["legs"]:
-                self.moves |= {part["start_date"], part["end_date"]}
+                self.moves |= {part["start_date"], part.get("end_date")}
 
     def on_trip(self, date: str) -> bool:
         return any(a <= date <= b for a, b in self.spans)
@@ -500,11 +500,11 @@ class Run:
 
 def main(args: list) -> int:
     dry = "--dry-run" in args
+    os.umask(0o077)     # the log and the state name apps and meetings
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler()] if dry else [logging.FileHandler(LOG_PATH)],
         force=True)
-    os.umask(0o077)
     config = common.load_config()
     if "--test" in args:
         send_ntfy(config, "Screen time alerts are on",

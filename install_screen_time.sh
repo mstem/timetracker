@@ -31,6 +31,8 @@ cat > "$DIR/$NAME.plist" <<EOF
 </plist>
 EOF
 cp "$DIR/$NAME.plist" "$DST"
+touch "$DIR/screen_time.log"
+chmod 600 "$DIR/screen_time.log"
 launchctl unload "$DST" 2>/dev/null || true
 launchctl load "$DST"
 echo "==> $NAME runs at :05 and :35. Log: $DIR/screen_time.log"

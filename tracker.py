@@ -292,6 +292,14 @@ def write_current(activity: ActivityState, start: datetime.datetime, now: dateti
         log.debug(f"Could not write {CURRENT_FILE}: {e}")
 
 
+def clear_current():
+    """The session in progress was logged or dropped."""
+    try:
+        os.remove(CURRENT_FILE)
+    except OSError:
+        pass
+
+
 def append_activity(path: str, activity: ActivityState, start: datetime.datetime,
                      end: datetime.datetime, min_duration: int):
     duration = int((end - start).total_seconds())
@@ -929,11 +937,13 @@ class Tracker:
             path = log_path_for(self.current_date)
             min_duration = self._min_duration_for(self.current_activity.source)
             append_activity(path, self.current_activity, self.activity_start, now, min_duration)
+            clear_current()
         self.current_activity = None
         self.activity_start = None
 
     def _discard_current(self):
         """Discard the current activity without logging it."""
+        clear_current()
         self.current_activity = None
         self.activity_start = None
 

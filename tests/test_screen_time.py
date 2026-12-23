@@ -303,6 +303,8 @@ class CurrentSession(unittest.TestCase):
             self.assertEqual(os.stat(tracker.CURRENT_FILE).st_mode & 0o777, 0o600)
             self.assertEqual(st.current_session(now)[0]["seconds"], 1800)
             self.assertEqual(st.current_session(now + datetime.timedelta(minutes=6)), [])
+            tracker.clear_current()
+            self.assertEqual(st.current_session(now), [])
 
 
 class FetchDay(unittest.TestCase):
