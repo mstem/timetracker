@@ -182,6 +182,11 @@ class Checkin(Case):
         self.assertEqual(self.out[0][0], "Level with yesterday")
         self.assertIn("by 20:55", self.out[0][1])
 
+    def test_skipped_when_the_phone_was_not_where_the_schedule_says(self):
+        self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
+        self.put("2009-12-21", [entry("2009-12-20", "22:00", 60), entry("2009-12-21", "13:30", 30)])
+        self.assertEqual(self.at("2009-12-21 14:05"), [])
+
     def test_only_in_the_afternoon(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
         self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])

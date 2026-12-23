@@ -324,8 +324,11 @@ def append_activity(path: str, activity: ActivityState, start: datetime.datetime
         "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seconds": duration,
     })
-    with open(path, "w") as f:
+    # Replaced whole: screen_time.py may be reading it.
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(entries, f, indent=2)
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------------------

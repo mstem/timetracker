@@ -185,6 +185,11 @@ def place_buckets(date_fields: list, config: dict, now: datetime.datetime = None
     here = zones.system_zone()
     if here:
         tries.append((here, here))
+        noon = datetime.datetime.combine(day, datetime.time(12))
+        if (now - noon < datetime.timedelta(days=2)
+                and zones.to_utc(noon, here) not in [zones.to_utc(noon, x) for x in tries[0]]):
+            log.warning(f"Android: the Mac is on {here} and the trip schedule says "
+                        f"{tries[0][0]} for {day}; going by the schedule")
     for zone, next_zone in tries:
         placed = zones.place_clocks(list(clocks.values()), zone, next_zone, landed)
         if max(placed.values()) <= now + FUTURE_SLACK:

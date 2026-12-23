@@ -133,6 +133,7 @@ class PhoneTimes(ZonesCase):
         self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20", "2009-12-30")],
                          [False, True, True, True])
         self.assertFalse(zones.lands_on({}, "2009-12-16"))
+        self.assertEqual(zones.trips({"trips_file": "<optional>"}), [])
         with open(path, "w") as f:
             f.write("{")
         with self.assertRaises(zones.ZonesUnavailable):
@@ -290,6 +291,11 @@ class MeetingsOnce(ZonesCase):
         self.sync("2009-12-23", D(2009, 12, 22, 14))
         self.sync("2009-12-24", D(2009, 12, 22, 14))
         self.assertEqual(self.posts, ["2009-12-22T14:00:00"])
+
+    def test_an_edit_counts_as_the_same_meeting_where_kimais_date_differs(self):
+        self.sync("2009-12-22", D(2009, 12, 21, 23))        # 06:00 on the 22nd in Jakarta
+        self.sync("2009-12-23", D(2009, 12, 21, 23, 15))
+        self.assertEqual(len(self.posts), 1)
 
     def test_one_edited_after_its_day_was_sent_is_not_posted_the_next_day(self):
         self.sync("2009-12-22", D(2009, 12, 22, 14))

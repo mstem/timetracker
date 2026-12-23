@@ -455,6 +455,9 @@ class Run:
         z = zones.day_zones(self.config, base.date, self.today)
         begins = {d: zones.to_utc(datetime.datetime.combine(
             datetime.date.fromisoformat(d), datetime.time.min), z[d]) for d in (base.date, self.today)}
+        if min(common.parse_z(e["start"]) for e in day.phone) < begins[self.today]:
+            log.info("checkin: skipped, the phone is not in the zone the schedule says")
+            return
         at = datetime.datetime.combine(self.local.date(), datetime.time.min) + (upto - begins[self.today])
         same_time = begins[base.date] + (upto - begins[self.today])
         so_far, before = self.detox(day.until(upto)), self.detox(base.until(same_time))
@@ -573,10 +576,18 @@ def main(args: list) -> int:
                   meeting=lambda: in_meeting(config, today, now),
                   save=(lambda s: None) if dry else save_state)
         if dry:
-            day = run.day(today).until(now)
+            try:
+                day = run.day(today).until(now)
+            except PhoneUnavailable as e:
+                print(e)
+                day = e.day.until(now)
+            try:
+                detox = hm(run.detox(day))
+            except Exception as e:
+                detox = f"unknown ({e})"
             print(f"{today} {local:%H:%M}  phone {hm(day.phone_minutes())}, computer "
                   f"{hm(day.computer_minutes())}, total {hm(day.total_minutes())}, "
-                  f"detox {hm(run.detox(day))}. {run.fresh(day)}")
+                  f"detox {detox}. {run.fresh(day)}")
         run.go()
         if not dry:
             save_state(state)

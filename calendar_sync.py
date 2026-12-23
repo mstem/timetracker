@@ -343,16 +343,20 @@ def _posted(m: dict) -> str:
 
 def _already_synced(synced: dict, date_str: str, m: dict, config: dict) -> bool:
     """True when this meeting is in Kimai, under this date or one near it:
-    neighboring days overlap. Another day's record counts for the same start,
-    or for a meeting still on that day, so one put off by a day is posted
-    again and one moved by minutes is not. Older records hold the uid alone."""
+    neighboring days overlap. Another day's record counts when it was posted
+    within 12 hours of this start, so one put off by a day is posted again and
+    one moved by minutes is not. Older records hold the uid alone and count
+    for a meeting on their own day."""
     day = datetime.date.fromisoformat(date_str)
     on = common.kimai_local_time(m["start"], config)[:10]
     for i in (0, -1, 1, -2, 2):
         date = (day + datetime.timedelta(days=i)).isoformat()
         done = synced.get(date, [])
-        if _posted(m) in done or (date in (date_str, on) and (m["id"] in done or m["uid"] in done)):
+        if date in (date_str, on) and (m["id"] in done or m["uid"] in done):
             return True
+        for start in (d[len(m["id"]) + 1:] for d in done if d.startswith(m["id"] + "#")):
+            if abs(datetime.datetime.strptime(start, "%Y-%m-%dT%H:%MZ") - m["start"]) < datetime.timedelta(hours=12):
+                return True
     return False
 
 
@@ -368,14 +372,14 @@ def sync_day(config: dict, date_str: str) -> list:
         return []
     # The local day and the Kimai user's: a neighboring day may have been read
     # as the latter while lifelog was down, and no meeting may fall between.
-    # One in both days' windows is posted once, after it has ended. The day
+    # One in both days' windows is posted once, after it has begun. The day
     # before is looked at again for one that hadn't when that day was sent.
     windows = [[_parse_rfc3339(t) for t in _day_window_utc(date_str, c)]
                for c in (config, {"kimai_timezone": common.kimai_timezone(config)})]
     begin = min(w[0] for w in windows) - datetime.timedelta(days=1)
     finish = max(w[1] for w in windows)
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    meetings = [m for m in around if begin < m["end"] <= now and m["start"] < finish]
+    meetings = [m for m in around if m["end"] > begin and m["start"] < min(finish, now)]
     intervals = [(m["start"], m["end"]) for m in around]
     if not meetings:
         return intervals

@@ -67,8 +67,9 @@ def span(g: dict) -> tuple:
 
 def kimai_entries(config: dict, date: str) -> list:
     """The day's phone timesheets, with UTC start and end added."""
+    day, one = datetime.date.fromisoformat(date), datetime.timedelta(days=1)
     rows = common.kimai_request(config, "GET", (
-        f"/timesheets?begin={date}T00:00:00&end={date}T23:59:59&size=500"))
+        f"/timesheets?begin={day - one}T00:00:00&end={day + one}T23:59:59&size=500"))
     if len(rows) == 500:
         raise RuntimeError(f"{date}: more timesheets than one page holds")
     for r in rows:
@@ -91,7 +92,10 @@ def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
 
     before = groups(old, mac_then + meetings({**config, "lifelog_url": None}))
     after = groups(new, tracker.mac_intervals(date) + meetings(config))
-    rows = kimai_entries(config, date)
+    # Kimai's date can differ from the phone's: keep the rows in the day's span.
+    first = min(common.parse_z(e["start"]) for e in old) - datetime.timedelta(minutes=1)
+    last = max(common.parse_z(e["end"]) for e in old)
+    rows = [r for r in kimai_entries(config, date) if first <= r["_begin"] <= last]
     plan = {"date": date, "zone": z, "zone_next": z_next, "entries": new, "move": [], "delete": [],
             "add": [], "same": 0, "unmatched": [], "rows": rows}
     left = list(rows)

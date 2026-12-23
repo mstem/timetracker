@@ -152,7 +152,7 @@ def trips(config: dict) -> list:
     Empty when none is set. Raises when the file can't be read: a wrong guess
     about a travel day would be kept."""
     path = config.get("trips_file")
-    if not path:
+    if not path or path.startswith("<"):
         return []
 
     try:
