@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover tests
 """
 import datetime
+import json
 import os
 import sys
 import tempfile
@@ -111,6 +112,25 @@ class PhoneTimes(ZonesCase):
         self.assertEqual(self.place("2009-12-15", "05:00", "13:30", "18:00", "20:30"),
                          ["15 05:00", "15 13:30", "15 18:00", "15 20:30"])
 
+    def landing(self, *hhmm):
+        clocks = [D.strptime(f"2009-12-16 {h}", "%Y-%m-%d %H:%M") for h in hhmm]
+        got = zones.place_clocks(clocks, LIS, "Asia/Jakarta", landed=True)
+        return [f"{got[c]:%d %H:%M}" for c in clocks]
+
+    def test_the_day_a_long_flight_east_lands(self):
+        self.assertEqual(self.landing("11:00", "17:00"), ["16 04:00", "16 10:00"])
+        self.assertEqual(self.landing("00:30", "11:00", "17:00"), ["16 00:30", "16 04:00", "16 10:00"])
+
+    def test_a_stop_starting_that_day_means_it_landed(self):
+        path = os.path.join(self.tmp.name, "trips.json")
+        with open(path, "w") as f:
+            json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2009-12-30", "legs": [
+                {"start_date": "2009-12-16", "end_date": "2009-12-30"}, {"start_date": "2009-12-20"}]}]}, f)
+        config = {"screen_time": {"trips_file": path}}
+        self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20")],
+                         [False, True, False])
+        self.assertFalse(zones.lands_on({}, "2009-12-16"))
+
     def test_short_flight_east_switches_in_the_quiet_stretch(self):
         with mock.patch.dict(TRIP, {"2009-12-16": "Europe/Paris"}):
             self.assertEqual(self.place("2009-12-15", "01:00", "08:00", "12:00", "13:00"),
@@ -161,8 +181,8 @@ class MeetingsOnce(ZonesCase):
         self.addCleanup(p.stop)
         self.posts = []
 
-    def sync(self, date, *starts, uid="a"):
-        found = [{"uid": uid, "summary": "Call", "guests": ["x@y"], "start": s,
+    def sync(self, date, *starts, uid="a", series=False):
+        found = [{"uid": uid, "id": f"{uid}@{s:%d}" if series else uid, "summary": "Call", "guests": ["x@y"], "start": s,
                   "end": s + datetime.timedelta(minutes=30)} for s in starts]
         with mock.patch.object(calendar_sync, "qualifying_meetings", return_value=found), \
                 mock.patch.object(calendar_sync, "_classify_meeting", return_value=(1, 1)), \
@@ -179,13 +199,31 @@ class MeetingsOnce(ZonesCase):
 
     def test_a_record_from_before_counts_for_its_own_kimai_day(self):
         calendar_sync._save_synced({"2009-12-22": ["a"]})
-        self.sync("2009-12-23", D(2009, 12, 22, 18), D(2009, 12, 23, 9))
+        self.sync("2009-12-23", D(2009, 12, 22, 18), D(2009, 12, 23, 9), series=True)
         self.assertEqual(self.posts, ["2009-12-23T09:00:00"])
 
     def test_a_daily_series_is_posted_every_day(self):
-        self.sync("2009-12-22", D(2009, 12, 22, 9))
-        self.sync("2009-12-23", D(2009, 12, 23, 9))
+        self.sync("2009-12-22", D(2009, 12, 22, 9), series=True)
+        self.sync("2009-12-23", D(2009, 12, 23, 9), series=True)
         self.assertEqual(len(self.posts), 2)
+
+    def test_a_meeting_moved_after_it_was_posted_is_not_posted_again(self):
+        self.sync("2009-12-22", D(2009, 12, 22, 14))
+        self.sync("2009-12-22", D(2009, 12, 22, 14, 15))
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_long_day_keeps_both_dates_of_a_daily_series(self):
+        def event(day, moved=0):
+            return {"iCalUID": "a", "id": f"a_{day}", "recurringEventId": "a",
+                    "originalStartTime": {"dateTime": f"2009-12-{day}T18:00:00Z"},
+                    "start": {"dateTime": f"2009-12-{day}T18:{moved:02}:00Z"},
+                    "end": {"dateTime": f"2009-12-{day}T19:00:00Z"}, "attendees": [{"email": "x@y"}]}
+        with mock.patch.object(calendar_sync, "_load_tokens", return_value=[{"refresh_token": "t"}]), \
+                mock.patch.object(calendar_sync, "_access_token", return_value="t"), \
+                mock.patch.object(calendar_sync, "_list_events",
+                                  return_value=[event(22), event(23, 15), event(23, 15)]):
+            got = calendar_sync.qualifying_meetings(CFG, "2009-12-22")
+        self.assertEqual([m["id"] for m in got], ["a@2009-12-22T18:00Z", "a@2009-12-23T18:00Z"])
 
 
 if __name__ == "__main__":

@@ -209,18 +209,9 @@ class Trips:
     def __init__(self, config: dict):
         self.config = config
         self.spans, self.moves = [], set()
-        path = settings(config).get("trips_file")
-        if not path:
-            return
-        try:
-            with open(os.path.expanduser(path)) as f:
-                trips = json.load(f)["trips"]
-        except (OSError, ValueError, KeyError) as e:
-            log.warning(f"Trips file unreadable ({e}); using time zones alone")
-            return
-        for t in trips:
+        for t in zones.trips(config):
             self.spans.append((t["start_date"], t["end_date"]))
-            for part in [t] + (t.get("legs") or []):
+            for part in [t] + t["legs"]:
                 self.moves |= {part["start_date"], part["end_date"]}
 
     def on_trip(self, date: str) -> bool:
@@ -469,9 +460,10 @@ class Run:
         date = max(self.state["started"], shift(self.today, -6))
         while date <= yesterday:
             if date not in results:
-                # Phone data from today shows the phone has uploaded since
-                # midnight. Until then yesterday's may be missing its evening.
-                if date == yesterday and not self.day(self.today).phone:
+                # Phone data from a later day shows the phone has uploaded
+                # since this one ended. Until then its evening may be missing.
+                later = (shift(self.today, -n) for n in range(6))
+                if not any(d > date and self.day(d).phone for d in later):
                     break
                 got = self.score(date)
                 results[date] = got
@@ -502,7 +494,7 @@ class Run:
         if rewards and earned > given:
             names = [rewards[i % len(rewards)] for i in range(given, earned)]
             body += f" Treat earned: {', '.join(names)}."
-        if self.deliver("result", "Yesterday was a win", body, "trophy") and rewards:
+        if self.deliver("result", "Yesterday was a win", body, "trophy"):
             self.state["rewards_given"] = max(earned, given)
 
 

@@ -31,7 +31,7 @@ UTC = datetime.timezone.utc
 BACKUP_DIR = os.path.join(common.LOGS_DIR, "android-before-zones")
 
 
-def replaced(entries: list, zone_was: str, z: str, z_next: str) -> list:
+def replaced(entries: list, zone_was: str, z: str, z_next: str, landed: bool = False) -> list:
     """The day's entries moved from the zone they were read in to the real one."""
     def clock(e):
         return common.parse_z(e["start"]).replace(tzinfo=UTC).astimezone(
@@ -44,7 +44,7 @@ def replaced(entries: list, zone_was: str, z: str, z_next: str) -> list:
     day = min(clock(e) for e in entries).date()
     last = datetime.datetime.combine(day, datetime.time(23, 55))
     of = [min(bucket(clock(e)), last) for e in entries]
-    placed = zones.place_clocks(of, z, z_next)
+    placed = zones.place_clocks(of, z, z_next, landed)
     out = []
     for e, b in zip(entries, of):
         start = placed[b] + (clock(e) - b)
@@ -80,7 +80,7 @@ def kimai_entries(config: dict, date: str) -> list:
 def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
     was = config["rescuetime_timezone"]
     old = android_sync.load_day(date)
-    new = replaced(old, was, z, z_next)
+    new = replaced(old, was, z, z_next, zones.lands_on(config, date))
     mac = tracker.entry_intervals(
         tracker.load_entries(os.path.join(common.LOGS_DIR, f"{date}.json")))
 

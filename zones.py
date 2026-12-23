@@ -132,29 +132,62 @@ def day_bounds_utc(config: dict, date_str: str, default: str = None) -> tuple:
 # is taken to sit in a quiet stretch at least this long: the phone is off or
 # unused in the air.
 MIN_SWITCH_GAP = datetime.timedelta(minutes=60)
-# A longer jump east is a flight that lands the next day, so the clock never
-# changes on the day it leaves.
+# A longer jump east is an overnight flight: the clock doesn't change on the day
+# it leaves, and on the day it lands the night is spent in the air.
 MAX_SAME_DAY_EAST = datetime.timedelta(hours=4)
 DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
 
 
-def place_clocks(clocks: list, zone: str, next_zone: str) -> dict:
+def trips(config: dict) -> list:
+    """The trips in `screen_time.trips_file`, with dated legs only. Empty when
+    there is no file or it can't be read."""
+    path = (config.get("screen_time") or {}).get("trips_file")
+    if not path:
+        return []
+
+    def dated(part):
+        return isinstance(part, dict) and part.get("start_date") and part.get("end_date")
+
+    try:
+        with open(os.path.expanduser(path)) as f:
+            found = json.load(f)["trips"]
+        return [{**t, "legs": [leg for leg in t.get("legs") or [] if dated(leg)]}
+                for t in found if dated(t)]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.warning(f"Trips file unreadable ({e})")
+        return []
+
+
+def lands_on(config: dict, date_str: str) -> bool:
+    """True when a stop of a trip starts on this day."""
+    return any(leg["start_date"] == date_str for t in trips(config) for leg in t["legs"])
+
+
+def place_clocks(clocks: list, zone: str, next_zone: str, landed: bool = False) -> dict:
     """{clock: naive UTC} for one day's phone clock times (naive datetimes).
 
     `zone` is where the day started and `next_zone` where the next one did.
     When they differ, the switch goes in the longest quiet stretch after 04:00
     that keeps the times in order. The whole day keeps `zone` when there is no
-    such stretch, or when the jump east is long: it ended before the landing."""
+    such stretch, or on the day an overnight flight east leaves. `landed` says
+    this is the day it lands instead: the stretch may then start at midnight."""
     clocks = sorted(set(clocks))
     before = {c: to_utc(c, zone) for c in clocks}
     if zone == next_zone:
         return before
     after = {c: to_utc(c, next_zone) for c in clocks}
-    if not clocks or before[clocks[-1]] - after[clocks[-1]] > MAX_SAME_DAY_EAST:
+    if not clocks:
+        return before
+    overnight = before[clocks[-1]] - after[clocks[-1]] > MAX_SAME_DAY_EAST
+    if overnight and not landed:
         return before
     gaps = sorted(((b - a, a, b) for a, b in zip(clocks, clocks[1:])
-                   if a.time() >= DAY_STARTS and b - a >= MIN_SWITCH_GAP),
+                   if (overnight or a.time() >= DAY_STARTS) and b - a >= MIN_SWITCH_GAP),
                   key=lambda g: (-g[0], g[1]))
+    if overnight:
+        asleep = clocks[0] - datetime.datetime.combine(clocks[0].date(), datetime.time.min)
+        if not gaps or asleep >= gaps[0][0]:
+            return after
     for _gap, last, first in gaps:
         if after[first] > before[last]:
             return {c: before[c] if c <= last else after[c] for c in clocks}

@@ -212,9 +212,21 @@ def skip_event(summary: str, config: dict, skips: list = None) -> bool:
     return False
 
 
+def _occurrence(event: dict) -> str:
+    """An id for one meeting, the same on every calendar holding it and after
+    it is moved. The dates of a series share a uid, so theirs adds the start
+    the series gave that date."""
+    uid = event.get("iCalUID") or event.get("id")
+    planned = (event.get("originalStartTime") or {}).get("dateTime")
+    if event.get("recurringEventId") and planned:
+        return f"{uid}@{_parse_rfc3339(planned):%Y-%m-%dT%H:%MZ}"
+    return uid
+
+
 def qualifying_meetings(config: dict, date_str: str) -> list:
     """Return de-duplicated external meetings for the day, each as a dict with
-    start/end (naive UTC datetimes), summary, uid, and external guest emails."""
+    start/end (naive UTC datetimes), summary, uid, id (_occurrence) and external
+    guest emails."""
     owner_emails = {e.lower() for e in config.get("owner_emails", [])}
     time_min, time_max = _day_window_utc(date_str, config)
     tokens = _load_tokens()
@@ -229,7 +241,7 @@ def qualifying_meetings(config: dict, date_str: str) -> list:
     # UID keeps a calendar visible to two accounts from being counted twice.
     extra_calendars = config.get("extra_calendars") or []
     skips = _skip_lists(config)
-    by_uid = {}
+    found = {}
     for acct in tokens:
         try:
             token = _access_token(config, acct["refresh_token"])
@@ -262,19 +274,20 @@ def qualifying_meetings(config: dict, date_str: str) -> list:
                 if not guests:
                     continue    # no external guest -> not in scope
 
-                uid = ev.get("iCalUID") or ev.get("id")
-                if uid in by_uid:
-                    by_uid[uid]["guests"] = sorted(set(by_uid[uid]["guests"]) | set(guests))
+                key = _occurrence(ev)
+                if key in found:
+                    found[key]["guests"] = sorted(set(found[key]["guests"]) | set(guests))
                     continue
-                by_uid[uid] = {
-                    "uid": uid,
+                found[key] = {
+                    "id": key,
+                    "uid": ev.get("iCalUID") or ev.get("id"),
                     "summary": ev.get("summary", "(no title)"),
                     "start": _parse_rfc3339(start["dateTime"]),
                     "end": _parse_rfc3339(end["dateTime"]),
                     "guests": guests,
                 }
 
-    meetings = [m for m in by_uid.values() if m["end"] > m["start"]]
+    meetings = [m for m in found.values() if m["end"] > m["start"]]
     meetings.sort(key=lambda m: m["start"])
     return meetings
 
@@ -314,21 +327,16 @@ def _classify_meeting(config: dict, meeting: dict):
 # Public entrypoint (called by tracker.send_to_kimai)
 # ---------------------------------------------------------------------------
 
-def _meeting_id(m: dict) -> str:
-    """One occurrence of a meeting: every week of a series shares its uid."""
-    return f"{m['uid']}@{m['start']:%Y-%m-%dT%H:%MZ}"
-
-
 def _already_synced(synced: dict, date_str: str, m: dict, config: dict) -> bool:
-    """True when this occurrence is in Kimai, under this date or the one either
+    """True when this meeting is in Kimai, under this date or the one either
     side: around a change of zone, neighboring days overlap. Older records hold
-    the uid alone and were taken from the Kimai user's day, so a neighbor's
-    counts only for a meeting that started in that day."""
+    a series' uid alone and were taken from the Kimai user's day, so a
+    neighbor's counts only for a meeting that started in that day."""
     day = datetime.date.fromisoformat(date_str)
     for i in (0, -1, 1):
         date = (day + datetime.timedelta(days=i)).isoformat()
         done = synced.get(date, [])
-        if _meeting_id(m) in done:
+        if m["id"] in done:
             return True
         if m["uid"] in done and (i == 0 or common.kimai_local_time(m["start"], config)[:10] == date):
             return True
@@ -376,7 +384,7 @@ def sync_day(config: dict, date_str: str) -> list:
         }
         try:
             common.kimai_request(config, "POST", "/timesheets", body)
-            done.add(_meeting_id(m))
+            done.add(m["id"])
             mins = int((m["end"] - m["start"]).total_seconds()) // 60
             log.info(f"Synced meeting [{date_str}] {m['summary']!r} → {mins}m (project {project_id}, activity {activity_id})")
             print(f"  ✓ meeting '{m['summary']}' — {mins} min")

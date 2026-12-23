@@ -181,11 +181,12 @@ def place_buckets(date_fields: list, config: dict, now: datetime.datetime = None
     after = day + datetime.timedelta(days=1)
     z = zones.day_zones(config, day, after)
     tries = [(z[day.isoformat()], z[after.isoformat()])]
+    landed = len(set(tries[0])) > 1 and zones.lands_on(config, day.isoformat())
     here = zones.system_zone()
     if here:
         tries.append((here, here))
     for zone, next_zone in tries:
-        placed = zones.place_clocks(list(clocks.values()), zone, next_zone)
+        placed = zones.place_clocks(list(clocks.values()), zone, next_zone, landed)
         if max(placed.values()) <= now + FUTURE_SLACK:
             if (zone, next_zone) != tries[0]:
                 log.warning(f"Android: {day} read in the Mac's zone {zone}; the trip "

@@ -256,12 +256,29 @@ class Results(Case):
         self.at("2009-12-24 09:05")
         self.assertNotIn("Treat", self.out[0][1])
 
+    def test_a_list_added_later_starts_with_the_next_treat(self):
+        self.play(d19=400, d20=390, d21=380, d22=370, d23=360)
+        self.at("2009-12-23 09:05")
+        self.settings = {"rewards": ["massage", "cinema"]}
+        self.at("2009-12-24 09:05")
+        self.assertNotIn("Treat", self.out[0][1])
+
+    def test_a_half_uploaded_day_waits_however_old_it_is(self):
+        self.play(d19=400, d20=100, d21=0, d22=0)
+        self.assertEqual(self.at("2009-12-22 09:05"), [])
+        self.assertEqual(self.state["results"], {})
+        self.play(d20=420, d22=5)
+        self.at("2009-12-22 15:05")
+        self.assertIs(self.state["results"]["2009-12-20"]["win"], False)
+
 
 class TripDays(unittest.TestCase):
     def test_moves_and_zone_changes_are_travel_days(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
             json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2010-01-18", "legs": [
-                {"start_date": "2009-12-17", "end_date": "2009-12-22"}]}]}, f)
+                {"start_date": "2009-12-17", "end_date": "2009-12-22"},
+                {"start_date": "2009-12-22", "destination": "open"}]},
+                {"title": "no dates"}]}, f)
             f.flush()
             z = {"2010-02-01": "Europe/Lisbon", "2010-02-02": "Europe/Lisbon", "2010-02-03": "Europe/Paris"}
             with mock.patch.object(st.zones, "day_zones", side_effect=lambda c, a, b: {
