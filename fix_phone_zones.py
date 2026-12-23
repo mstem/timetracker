@@ -16,6 +16,7 @@ has a copy in logs/android-before-zones/) is skipped.
 import datetime
 import json
 import os
+import re
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -116,6 +117,14 @@ def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
     return plan
 
 
+def renamed(row: dict, text: str) -> bool:
+    """True when `text` differs from the entry's description by more than its
+    minutes: someone named it by hand, so the name stays."""
+    def bare(t):
+        return re.sub(r"\d+[hm]\b|[()\s]", "", t or "")
+    return bare(row.get("description")) != bare(text)
+
+
 def apply_day(config: dict, plan: dict) -> list:
     """Make one day's changes. Returns the new entries Kimai refused: the day
     is still marked repaired, since a second run would repeat the rest."""
@@ -123,10 +132,12 @@ def apply_day(config: dict, plan: dict) -> list:
     date = plan["date"]
     for r, key, g in plan["move"]:
         begin, end = span(g)
-        common.kimai_request(config, "PATCH", f"/timesheets/{r['id']}", {
-            "begin": common.kimai_local_time(begin, config),
-            "end": common.kimai_local_time(end, config),
-            "description": tracker.describe_group(key, g)})
+        body = {"begin": common.kimai_local_time(begin, config),
+                "end": common.kimai_local_time(end, config)}
+        text = tracker.describe_group(key, g)
+        if not renamed(r, text):
+            body["description"] = text
+        common.kimai_request(config, "PATCH", f"/timesheets/{r['id']}", body)
     for r in plan["delete"]:
         common.kimai_request(config, "DELETE", f"/timesheets/{r['id']}")
     if plan["add"]:

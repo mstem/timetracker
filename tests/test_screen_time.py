@@ -126,6 +126,13 @@ class Limits(Case):
         self.at(f"{d} 13:05")
         self.assertEqual(self.at(f"{d} 09:05"), [])
 
+    def test_computer_alone_over_the_total_while_the_phone_cannot_be_read(self):
+        d = "2009-12-22"
+        failed = st.PhoneUnavailable(st.Day(d, [], [mac(d, "04:00", 540)]), OSError("down"))
+        with mock.patch.object(st.Run, "day", side_effect=failed):
+            self.assertEqual(self.at(f"{d} 14:05"), ["Phone and computer: 9h today"])
+        self.assertIn("No phone data yet today.", self.out[0][1])
+
     def test_switched_off(self):
         d = "2009-12-22"
         self.put(d, [entry(d, "06:00", 310)])
@@ -153,6 +160,18 @@ class Checkin(Case):
         self.assertEqual(self.at("2009-12-21 14:05"), [])
         self.assertEqual(self.at("2009-12-21 16:05"), ["Level with yesterday"])
         self.assertIn("by 11:30: 1h30, against 1h30", self.out[0][1])
+
+    def test_mac_left_on_another_zone_compares_like_with_like(self):
+        for d in ("2009-12-20", "2009-12-21"):
+            self.put(d, [entry(d, "09:00", 60), entry(d, "19:00", 115)])
+        local = D(2009, 12, 21, 14, 5)          # the phone's clock says 21:05
+        run = st.Run(CFG, local, local, {}, self.days.get, lambda *m: self.out.append(m),
+                     self.trips, FakePersonal(), lambda: False)
+        run.today, run.state["sent"] = "2009-12-21", {}
+        run.day = lambda d: self.days.get(d, st.Day(d, [], []))
+        run.checkin()
+        self.assertEqual(self.out[0][0], "Level with yesterday")
+        self.assertIn("by 20:55", self.out[0][1])
 
     def test_only_in_the_afternoon(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
@@ -307,7 +326,32 @@ class CurrentSession(unittest.TestCase):
             self.assertEqual(st.current_session(now), [])
 
 
+class PersonalTime(unittest.TestCase):
+    def test_a_context_app_is_filed_with_the_work_around_it(self):
+        d = "2009-12-22"
+        mappings = {"app:notes": {"project": 1, "activity": 1}, "app:code": {"project": 2, "activity": 2}}
+        config = {"default_project_id": 1, "default_activity_id": 1,
+                  "context_keys": {"app:notes": {"customers": [20]}}}
+        projects = [{"id": 1, "customer": 10, "parentTitle": "Life"},
+                    {"id": 2, "customer": 20, "parentTitle": "Client"}]
+        with mock.patch.object(st.common, "load_project_mappings", return_value=mappings), \
+                mock.patch.object(st.common, "list_kimai_projects", return_value=projects):
+            p = st.Personal(config, ["Life"])
+        self.assertEqual(p.entries([mac(d, "09:00", 60, "Notes"), mac(d, "10:00", 30)]), [])
+        self.assertEqual(len(p.entries([mac(d, "09:00", 60, "Notes")])), 1)
+
+
 class FetchDay(unittest.TestCase):
+    def test_computer_time_survives_a_phone_outage(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(st.common, "LOGS_DIR", tmp), \
+                mock.patch.object(st.android_sync, "fetch_rows", side_effect=OSError("down")):
+            with open(os.path.join(tmp, "2009-12-22.json"), "w") as f:
+                json.dump([mac("2009-12-22", "10:00", 90)], f)
+            with self.assertRaises(st.PhoneUnavailable) as got:
+                st.fetch_day(CFG, "2009-12-22", D(2009, 12, 30))
+            self.assertEqual(got.exception.day.computer_minutes(), 90)
+
     def test_a_session_over_midnight_is_shared_between_its_days(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(st.common, "LOGS_DIR", tmp), \

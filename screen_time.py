@@ -148,8 +148,20 @@ class Day:
         return by_app.most_common(1)[0] if by_app else (None, 0)
 
 
+class PhoneUnavailable(Exception):
+    """Phone time could not be read. `day` has the computer time alone."""
+
+    def __init__(self, day: Day, why: Exception):
+        super().__init__(f"no phone time for {day.date}: {type(why).__name__}: {why}")
+        self.day = day
+
+
 def fetch_day(config: dict, date: str, now: datetime.datetime) -> Day:
-    phone = android_sync.rows_to_entries(android_sync.fetch_rows(config, date), config)
+    phone, why = [], None
+    try:
+        phone = android_sync.rows_to_entries(android_sync.fetch_rows(config, date), config)
+    except Exception as e:
+        why = e
     # A session running over midnight is logged whole under the day it ended,
     # so read the next day's log too and keep this day's share of both.
     computer = []
@@ -165,7 +177,10 @@ def fetch_day(config: dict, date: str, now: datetime.datetime) -> Day:
         end = now
     else:
         begin, end = zones.day_bounds_utc(config, date)
-    return Day(date, phone, cut_at(computer, end, begin))
+    day = Day(date, phone, cut_at(computer, end, begin))
+    if why:
+        raise PhoneUnavailable(day, why)
+    return day
 
 
 class Personal:
@@ -183,14 +198,17 @@ class Personal:
     def entries(self, computer: list) -> list:
         """An app or site first seen today has no project until midnight, so
         it counts as work until then."""
-        out = []
-        for e in common.split_by_title(computer, self.config, self.mappings):
-            project, _ = common.resolve_mapping(
-                common.entry_key(e), self.mappings, self.config.get("default_project_id"),
+        def resolve(key):
+            return common.resolve_mapping(
+                key, mappings, self.config.get("default_project_id"),
                 self.config.get("default_activity_id"), self.config, self.customer)
-            if project in self.personal:
-                out.append(e)
-        return out
+
+        mappings = self.mappings
+        entries, extra = common.assign_context(
+            common.split_by_title(computer, self.config, mappings),
+            self.config, resolve, self.customer)
+        mappings = {**mappings, **extra}
+        return [e for e in entries if resolve(common.entry_key(e))[0] in self.personal]
 
 
 def detox_minutes(day: Day, personal, on_trip: bool) -> float:
@@ -370,7 +388,12 @@ class Run:
     def alerts(self):
         if self.sent("phone") and self.sent("total"):
             return
-        day = self.day(self.today).until(self.now)
+        try:
+            day = self.day(self.today).until(self.now)
+        except PhoneUnavailable as e:
+            # The computer alone can be over the total limit.
+            log.warning(str(e))
+            day = e.day.until(self.now)
         phone, total = day.phone_minutes(), day.total_minutes()
         limit = self.cfg["phone_limit_minutes"]
         if phone >= limit and not self.sent("phone"):
@@ -417,10 +440,11 @@ class Run:
         upto = min(day.phone_until, self.now)
         if self.now - upto > STALE and self.local.hour < CHECKIN_ANYWAY:
             return
-        at = upto + (self.local - self.now)
-        z = zones.day_zones(self.config, base.date, base.date)[base.date]
-        same_time = zones.to_utc(datetime.datetime.combine(
-            datetime.date.fromisoformat(base.date), at.time()), z)
+        z = zones.day_zones(self.config, base.date, self.today)
+        begins = {d: zones.to_utc(datetime.datetime.combine(
+            datetime.date.fromisoformat(d), datetime.time.min), z[d]) for d in (base.date, self.today)}
+        at = datetime.datetime.combine(self.local.date(), datetime.time.min) + (upto - begins[self.today])
+        same_time = begins[base.date] + (upto - begins[self.today])
         so_far, before = self.detox(day.until(upto)), self.detox(base.until(same_time))
         diff = before - so_far
         when = self.name(base.date, self.today)

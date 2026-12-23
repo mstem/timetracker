@@ -126,6 +126,7 @@ class PhoneTimes(ZonesCase):
         path = os.path.join(self.tmp.name, "trips.json")
         with open(path, "w") as f:
             json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2009-12-30", "legs": [
+                {"start_date": "2009-12-15", "end_date": "2009-12-16"},
                 {"start_date": "2009-12-16", "end_date": "2009-12-30"}, {"start_date": "2009-12-20"}]}]}, f)
         config = {"screen_time": {"trips_file": path}}
         self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20", "2009-12-30")],
@@ -188,6 +189,11 @@ class LifelogDown(unittest.TestCase):
 
 
 class RepairDay(unittest.TestCase):
+    def test_a_name_given_by_hand_stays(self):
+        import fix_phone_zones as fix
+        self.assertTrue(fix.renamed({"description": "Mail"}, "other (4m)"))
+        self.assertFalse(fix.renamed({"description": "Maps (1h 4m)"}, "Maps (58m)"))
+
     def test_names_only_the_entries_kimai_refused(self):
         import fix_phone_zones as fix
         plan = {"date": "2009-12-22", "move": [], "delete": [], "entries": [],

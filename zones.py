@@ -165,9 +165,11 @@ def trips(config: dict) -> list:
 
 
 def lands_on(config: dict, date_str: str) -> bool:
-    """True when a stop starts or a trip ends on this day."""
-    return any(date_str == t["end_date"] or any(leg["start_date"] == date_str for leg in t["legs"])
-               for t in trips(config))
+    """True when a stop starts or a trip ends on this day. A first stop dated
+    from the day the trip begins says nothing: that is the day he leaves."""
+    return any(t["start_date"] < date_str and (
+        date_str == t["end_date"] or any(leg["start_date"] == date_str for leg in t["legs"]))
+        for t in trips(config))
 
 
 def place_clocks(clocks: list, zone: str, next_zone: str, landed: bool = False) -> dict:
