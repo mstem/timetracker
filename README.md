@@ -419,6 +419,8 @@ Since activity is now tracked for *any* app, not just Terminal, add sensitive ap
 
 After `idle_threshold_seconds` (default 600 = 10 min) of no mouse/keyboard input, the current session is closed off — backdated to the moment input actually stopped, not the moment idle was detected, so the logged duration doesn't include dead time. No new activity is captured while idle.
 
+After the Mac sleeps, capture resumes at the first mouse/keyboard input. The short maintenance wakes macOS makes while the lid is closed are not logged.
+
 **Exception:** if the focused app/domain is in `video_apps`/`video_domains` (Zoom, FaceTime, YouTube, Netflix, etc. by default), idle detection is skipped — watching a video or being on a call doesn't require touching the mouse or keyboard. One tradeoff worth knowing: if you leave a paused or finished video frontmost and walk away, that time keeps accruing since there's no way to distinguish "still watching" from "forgot to close the tab."
 
 ## Configuration reference
