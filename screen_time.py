@@ -163,9 +163,10 @@ def fetch_day(config: dict, date: str, now: datetime.datetime) -> Day:
     except Exception as e:
         why = e
     # A session running over midnight is logged whole under the day it ended,
-    # so read the next day's log too and keep this day's share of both.
+    # and the Mac dates its logs by its own zone. Read the logs either side
+    # too and keep this day's share.
     computer = []
-    for d in (date, shift(date, 1)):
+    for d in (shift(date, -1), date, shift(date, 1)):
         computer += tracker.load_entries(os.path.join(common.LOGS_DIR, f"{d}.json"))
     if date == day_str(datetime.date.today()):
         # A session that has just ended can be in both; the log's copy wins.

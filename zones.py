@@ -148,9 +148,9 @@ DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
 
 
 def trips(config: dict) -> list:
-    """The trips in `screen_time.trips_file`, with the legs that have a start.
+    """The trips in `trips_file`, with the legs that have a start.
     Empty when there is no file or it can't be read."""
-    path = (config.get("screen_time") or {}).get("trips_file")
+    path = config.get("trips_file")
     if not path:
         return []
 
@@ -189,6 +189,8 @@ def place_clocks(clocks: list, zone: str, next_zone: str, landed: bool = False) 
         return before
     overnight = before[clocks[-1]] - after[clocks[-1]] > MAX_SAME_DAY_EAST
     if overnight and not landed:
+        log.info(f"{clocks[0]:%Y-%m-%d} read as {zone} all day, as the day an overnight flight left. "
+                 "The day one lands is known from trips_file alone")
         return before
     gaps = sorted(((b - a, a, b) for a, b in zip(clocks, clocks[1:])
                    if (overnight or a.time() >= DAY_STARTS) and b - a >= MIN_SWITCH_GAP),

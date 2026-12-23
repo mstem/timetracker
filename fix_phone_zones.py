@@ -86,7 +86,8 @@ def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
         tracker.load_entries(os.path.join(common.LOGS_DIR, f"{date}.json")))
 
     def meetings(cfg):
-        return [(m["start"], m["end"]) for m in calendar_sync.qualifying_meetings(cfg, date)]
+        return [(m["start"], m["end"]) for m in calendar_sync.qualifying_meetings(
+            cfg, date, days_around=1, strict=True)]
 
     before = groups(old, mac + meetings({**config, "lifelog_url": None}))
     after = groups(new, mac + meetings(config))
@@ -121,7 +122,7 @@ def renamed(row: dict, text: str) -> bool:
     """True when `text` differs from the entry's description by more than its
     minutes: someone named it by hand, so the name stays."""
     def bare(t):
-        return re.sub(r"\d+[hm]\b|[()\s]", "", t or "")
+        return re.sub(r"\((?:\d+h)?(?:\d+m)?\)|\s", "", t or "")
     return bare(row.get("description")) != bare(text)
 
 

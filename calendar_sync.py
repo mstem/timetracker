@@ -223,12 +223,17 @@ def _occurrence(event: dict) -> str:
     return uid
 
 
-def qualifying_meetings(config: dict, date_str: str) -> list:
+def qualifying_meetings(config: dict, date_str: str, days_around: int = 0, strict: bool = False) -> list:
     """Return de-duplicated external meetings for the day, each as a dict with
     start/end (naive UTC datetimes), summary, uid, id (_occurrence) and external
-    guest emails."""
+    guest emails. `days_around` adds that many days on either side. `strict`
+    raises when an account can't be read, instead of leaving its meetings out."""
     owner_emails = {e.lower() for e in config.get("owner_emails", [])}
     time_min, time_max = _day_window_utc(date_str, config)
+    if days_around:
+        pad = datetime.timedelta(days=days_around)
+        time_min = (datetime.datetime.fromisoformat(time_min) - pad).isoformat()
+        time_max = (datetime.datetime.fromisoformat(time_max) + pad).isoformat()
     tokens = _load_tokens()
     if not tokens:
         log.warning("Calendar sync enabled but no authorized accounts (run: calendar_sync.py --auth)")
@@ -247,6 +252,8 @@ def qualifying_meetings(config: dict, date_str: str) -> list:
             token = _access_token(config, acct["refresh_token"])
         except Exception as e:
             log.error(f"Failed to authorize {acct.get('email','?')}: {e}")
+            if strict:
+                raise
             continue
 
         for calendar_id in ("primary", *extra_calendars):
@@ -255,6 +262,8 @@ def qualifying_meetings(config: dict, date_str: str) -> list:
             except Exception as e:
                 if calendar_id == "primary":
                     log.error(f"Failed to fetch events for {acct.get('email','?')}: {e}")
+                    if strict:
+                        raise
                 else:
                     log.debug(f"{acct.get('email','?')} can't read calendar {calendar_id}: {e}")
                 continue
@@ -353,11 +362,18 @@ def _already_synced(synced: dict, date_str: str, m: dict, config: dict) -> bool:
 def sync_day(config: dict, date_str: str) -> list:
     """Create Kimai timesheets for any not-yet-synced external meetings on
     `date_str`, and return the (start_utc, end_utc) intervals of ALL qualifying
-    meetings that day (synced or not) so the tracker can suppress overlapping
-    activity time. Never raises for a per-meeting failure."""
-    meetings = qualifying_meetings(config, date_str)
-    if not meetings:
+    meetings around that day (synced or not) so the tracker can suppress
+    overlapping activity time. The Mac's log for the day can reach into the
+    days either side when the Mac is on another zone. Never raises for a
+    per-meeting failure."""
+    around = qualifying_meetings(config, date_str, days_around=1)
+    if not around:
         return []
+    begin, finish = (_parse_rfc3339(t) for t in _day_window_utc(date_str, config))
+    meetings = [m for m in around if m["end"] > begin and m["start"] < finish]
+    intervals = [(m["start"], m["end"]) for m in around]
+    if not meetings:
+        return intervals
 
     # Kimai silently drops a tag it doesn't know: the POST succeeds with no tag
     # attached and no error, which is why these meeting tags never landed until
@@ -367,10 +383,8 @@ def sync_day(config: dict, date_str: str) -> list:
 
     synced = _load_synced()
     done = set(synced.get(date_str, []))
-    intervals = []
 
     for m in meetings:
-        intervals.append((m["start"], m["end"]))
         if _already_synced(synced, date_str, m, config):
             continue
 

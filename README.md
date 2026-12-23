@@ -334,8 +334,9 @@ instead of `rescuetime_timezone`. The last answer is kept in `day_zones.json` fo
 lifelog is down. Calendar meetings use the same local days.
 
 On a day the zone changes, the switch is placed in the longest quiet stretch of phone use
-after 04:00, so that day is approximate. A jump of more than four hours east is taken to
-land the next day. A placement that would put phone use in the
+after 04:00, so that day is approximate. After a long flight
+east, set `trips_file` too (a JSON file of trips with `start_date`, `end_date` and `legs`):
+without it the day the flight lands is read on the departure clock. A placement that would put phone use in the
 future is rejected in favor of the Mac's own zone.
 
 Kimai keeps showing every entry in your Kimai user's timezone.

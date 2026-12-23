@@ -128,7 +128,7 @@ class PhoneTimes(ZonesCase):
             json.dump({"trips": [{"start_date": "2009-12-15", "end_date": "2009-12-30", "legs": [
                 {"start_date": "2009-12-15", "end_date": "2009-12-16"},
                 {"start_date": "2009-12-16", "end_date": "2009-12-30"}, {"start_date": "2009-12-20"}]}]}, f)
-        config = {"screen_time": {"trips_file": path}}
+        config = {"trips_file": path}
         self.assertEqual([zones.lands_on(config, d) for d in ("2009-12-15", "2009-12-16", "2009-12-20", "2009-12-30")],
                          [False, True, True, True])
         self.assertFalse(zones.lands_on({}, "2009-12-16"))
@@ -192,7 +192,7 @@ class RepairDay(unittest.TestCase):
     def test_a_name_given_by_hand_stays(self):
         import fix_phone_zones as fix
         self.assertTrue(fix.renamed({"description": "Mail"}, "other (4m)"))
-        self.assertFalse(fix.renamed({"description": "Maps (1h 4m)"}, "Maps (58m)"))
+        self.assertFalse(fix.renamed({"description": "Maps (1h4m)"}, "Maps (58m)"))
 
     def test_names_only_the_entries_kimai_refused(self):
         import fix_phone_zones as fix
@@ -252,6 +252,21 @@ class MeetingsOnce(ZonesCase):
         self.sync("2009-12-22", D(2009, 12, 22, 15))
         self.sync("2009-12-23", D(2009, 12, 23, 15))
         self.assertEqual(len(self.posts), 2)
+
+    def test_a_meeting_in_the_next_window_is_trimmed_now_and_posted_then(self):
+        evening = D(2009, 12, 15, 18)       # Lisbon; the 16th starts at 17:00Z
+        got = self.sync("2009-12-15", evening)
+        self.assertEqual((len(got), self.posts), (1, []))
+        self.sync("2009-12-16", evening)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_strict_stops_when_an_account_cannot_be_read(self):
+        with mock.patch.object(calendar_sync, "_load_tokens", return_value=[{"refresh_token": "t"}]), \
+                mock.patch.object(calendar_sync, "_access_token", side_effect=OSError("expired")), \
+                mock.patch.object(calendar_sync.log, "error"):
+            self.assertEqual(calendar_sync.qualifying_meetings(CFG, "2009-12-22"), [])
+            with self.assertRaises(OSError):
+                calendar_sync.qualifying_meetings(CFG, "2009-12-22", strict=True)
 
     def test_a_long_day_keeps_both_dates_of_a_daily_series(self):
         def event(day, moved=0):

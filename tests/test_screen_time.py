@@ -302,7 +302,7 @@ class TripDays(unittest.TestCase):
             z = {"2010-02-01": "Europe/Lisbon", "2010-02-02": "Europe/Lisbon", "2010-02-03": "Europe/Paris"}
             with mock.patch.object(st.zones, "day_zones", side_effect=lambda c, a, b: {
                     k: v for k, v in z.items() if a <= k <= b} or {a: "Asia/Jakarta"}):
-                t = st.Trips({"screen_time": {"trips_file": f.name}})
+                t = st.Trips({"trips_file": f.name})
                 got = [t.travel_day(d) for d in
                        ("2009-12-20", "2009-12-22", "2009-12-23", "2010-02-01", "2010-02-02")]
                 self.assertEqual(got, [False, True, False, False, True])
@@ -342,6 +342,14 @@ class PersonalTime(unittest.TestCase):
 
 
 class FetchDay(unittest.TestCase):
+    def test_the_mac_can_file_the_start_of_the_day_under_the_day_before(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(st.common, "LOGS_DIR", tmp), \
+                mock.patch.object(st.android_sync, "fetch_rows", return_value=[]):
+            with open(os.path.join(tmp, "2009-12-21.json"), "w") as f:
+                json.dump([mac("2009-12-22", "02:00", 45)], f)
+            self.assertEqual(st.fetch_day(CFG, "2009-12-22", D(2009, 12, 30)).computer_minutes(), 45)
+
     def test_computer_time_survives_a_phone_outage(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(st.common, "LOGS_DIR", tmp), \
