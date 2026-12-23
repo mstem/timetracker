@@ -274,8 +274,16 @@ def mac_intervals(date_str: str) -> list:
     """Mac time logged for the day and the ones either side. The Mac dates its
     logs by its own zone, which on a trip may not be the phone's."""
     day = datetime.date.fromisoformat(date_str)
-    return [iv for i in (-1, 0, 1) for iv in entry_intervals(load_entries(
-        os.path.join(LOGS_DIR, f"{day + datetime.timedelta(days=i)}.json")))]
+    out = []
+    for i in (-1, 0, 1):
+        path = os.path.join(LOGS_DIR, f"{day + datetime.timedelta(days=i)}.json")
+        # Never raises: the caller has already sent the Mac's half of the day,
+        # and a failure now would send it again.
+        try:
+            out += entry_intervals(load_entries(path))
+        except (OSError, ValueError, KeyError) as e:
+            log.warning(f"{path} unreadable ({e}); phone time isn't trimmed against it")
+    return out
 
 
 def write_current(activity: ActivityState, start: datetime.datetime, now: datetime.datetime):

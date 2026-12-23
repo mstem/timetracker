@@ -188,6 +188,10 @@ class MacLogs(unittest.TestCase):
                 json.dump([{"start": "2009-12-21T19:00:00Z", "end": "2009-12-21T19:30:00Z", "seconds": 1800}], f)
             self.assertEqual(len(tracker.mac_intervals("2009-12-22")), 1)
             self.assertEqual(tracker.mac_intervals("2009-12-24"), [])
+            with open(os.path.join(tmp, "2009-12-23.json"), "w") as f:
+                f.write("[{")
+            with mock.patch.object(tracker.log, "warning"):
+                self.assertEqual(len(tracker.mac_intervals("2009-12-22")), 1)
 
 
 class LifelogDown(unittest.TestCase):
