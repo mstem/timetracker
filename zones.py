@@ -132,6 +132,9 @@ def day_bounds_utc(config: dict, date_str: str, default: str = None) -> tuple:
 # is taken to sit in a quiet stretch at least this long: the phone is off or
 # unused in the air.
 MIN_SWITCH_GAP = datetime.timedelta(minutes=60)
+# A longer jump east is a flight that lands the next day, so the clock never
+# changes on the day it leaves.
+MAX_SAME_DAY_EAST = datetime.timedelta(hours=4)
 DAY_STARTS = datetime.time(4)   # day_zones gives the zone at this hour
 
 
@@ -140,13 +143,15 @@ def place_clocks(clocks: list, zone: str, next_zone: str) -> dict:
 
     `zone` is where the day started and `next_zone` where the next one did.
     When they differ, the switch goes in the longest quiet stretch after 04:00
-    that keeps the times in order; with none, the whole day keeps `zone`, which
-    is a day that ended before the flight landed."""
+    that keeps the times in order. The whole day keeps `zone` when there is no
+    such stretch, or when the jump east is long: it ended before the landing."""
     clocks = sorted(set(clocks))
     before = {c: to_utc(c, zone) for c in clocks}
     if zone == next_zone:
         return before
     after = {c: to_utc(c, next_zone) for c in clocks}
+    if not clocks or before[clocks[-1]] - after[clocks[-1]] > MAX_SAME_DAY_EAST:
+        return before
     gaps = sorted(((b - a, a, b) for a, b in zip(clocks, clocks[1:])
                    if a.time() >= DAY_STARTS and b - a >= MIN_SWITCH_GAP),
                   key=lambda g: (-g[0], g[1]))

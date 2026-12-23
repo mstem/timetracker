@@ -55,7 +55,8 @@ DEFAULTS = {
 }
 WINS_PER_REWARD = 3
 QUIET_BEFORE, QUIET_FROM = 9, 21            # local hours: nothing outside 09:00 to 21:00
-CHECKIN_FROM, CHECKIN_UNTIL = 14, 18
+CHECKIN_FROM, CHECKIN_ANYWAY, CHECKIN_UNTIL = 14, 16, 18
+STALE = datetime.timedelta(hours=1)
 CURRENT_MAX_AGE = datetime.timedelta(minutes=5)
 LOOKBACK_DAYS = 13                          # RescueTime keeps two weeks
 # Needed to get around on a trip, so detox mode leaves them out there.
@@ -86,13 +87,15 @@ def hm(minutes: float) -> str:
 # Measuring
 # ---------------------------------------------------------------------------
 
-def cut_at(entries: list, end: datetime.datetime) -> list:
-    """The part of each entry before `end` (naive UTC)."""
+def cut_at(entries: list, end: datetime.datetime, begin=datetime.datetime.min) -> list:
+    """The part of each entry between `begin` and `end` (naive UTC)."""
     out = []
     for e in entries:
-        start, stop = common.parse_z(e["start"]), min(common.parse_z(e["end"]), end)
+        start = max(common.parse_z(e["start"]), begin)
+        stop = min(common.parse_z(e["end"]), end)
         if stop > start:
-            out.append({**e, "end": stop.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            out.append({**e, "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "end": stop.strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "seconds": int((stop - start).total_seconds())})
     return out
 
@@ -147,17 +150,22 @@ class Day:
 
 def fetch_day(config: dict, date: str, now: datetime.datetime) -> Day:
     phone = android_sync.rows_to_entries(android_sync.fetch_rows(config, date), config)
-    computer = tracker.load_entries(os.path.join(common.LOGS_DIR, f"{date}.json"))
+    # A session running over midnight is logged whole under the day it ended,
+    # so read the next day's log too and keep this day's share of both.
+    computer = []
+    for d in (date, shift(date, 1)):
+        computer += tracker.load_entries(os.path.join(common.LOGS_DIR, f"{d}.json"))
     if date == day_str(datetime.date.today()):
         # A session that has just ended can be in both; the log's copy wins.
         starts = {e["start"] for e in computer}
         computer = computer + [e for e in current_session(now) if e["start"] not in starts]
-        # A session running over midnight counts from midnight.
-        start = zones.to_utc(datetime.datetime.combine(
+        begin = zones.to_utc(datetime.datetime.combine(
             datetime.date.fromisoformat(date), datetime.time.min),
             zones.system_zone() or common.kimai_timezone(config))
-        computer = [e for e in computer if common.parse_z(e["end"]) > start]
-    return Day(date, phone, computer)
+        end = now
+    else:
+        begin, end = zones.day_bounds_utc(config, date)
+    return Day(date, phone, cut_at(computer, end, begin))
 
 
 class Personal:
@@ -219,8 +227,9 @@ class Trips:
         return any(a <= date <= b for a, b in self.spans)
 
     def travel_day(self, date: str) -> bool:
-        """A day that changes zone, or starts or ends a stop."""
-        z = zones.day_zones(self.config, shift(date, -1), shift(date, 1))
+        """A day that changes zone, or starts or ends a stop. The zones are
+        those at 04:00, so a change during a day shows in the next one's."""
+        z = zones.day_zones(self.config, date, shift(date, 1))
         return date in self.moves or len(set(z.values())) > 1
 
 
@@ -327,18 +336,19 @@ class Run:
     def sent(self, kind: str) -> bool:
         return kind in self.state.setdefault("sent", {}).get(self.today, [])
 
-    def deliver(self, kind: str, title: str, body: str, tag: str):
+    def deliver(self, kind: str, title: str, body: str, tag: str) -> bool:
         """Send, then record. A message that fails is tried again next run."""
         if self._meeting():
             log.info(f"{kind}: held, a meeting is under way")
-            return
+            return False
         try:
             self._send(title, body, tag)
         except Exception as e:
             log.error(f"{kind}: not delivered ({e}); will retry")
-            return
+            return False
         self.state["sent"].setdefault(self.today, []).append(kind)
         log.info(f"{kind}: sent {title!r}")
+        return True
 
     def go(self):
         if not QUIET_BEFORE <= self.local.hour < QUIET_FROM:
@@ -411,16 +421,22 @@ class Run:
         base = self.base_for(self.today)
         if base is None or not day.phone:
             return
+        # Compare both days up to the newest phone data. Up to now, a late
+        # upload would look like less phone time. Wait a while for a stale one.
+        upto = min(day.phone_until, self.now)
+        if self.now - upto > STALE and self.local.hour < CHECKIN_ANYWAY:
+            return
+        at = upto + (self.local - self.now)
         z = zones.day_zones(self.config, base.date, base.date)[base.date]
         same_time = zones.to_utc(datetime.datetime.combine(
-            datetime.date.fromisoformat(base.date), self.local.time()), z)
-        so_far, before = self.detox(day), self.detox(base.until(same_time))
+            datetime.date.fromisoformat(base.date), at.time()), z)
+        so_far, before = self.detox(day.until(upto)), self.detox(base.until(same_time))
         diff = before - so_far
         when = self.name(base.date, self.today)
         skip = TRAVEL_CATEGORIES if self.trips.on_trip(self.today) else frozenset()
         app, _ = day.top_app(skip)
-        facts = (f"Phone and personal computer time by {self.local:%H:%M}: {hm(so_far)}, "
-                 f"against {hm(before)} {when}. {self.fresh(day)}")
+        facts = (f"Phone and personal computer time by {at:%H:%M}: {hm(so_far)}, "
+                 f"against {hm(before)} {when}.")
         if diff >= 1:
             title = f"{hm(diff)} less than {when}"
             tip = f" Keep {app} closed until dinner to stay ahead." if app else ""
@@ -453,9 +469,11 @@ class Run:
         date = max(self.state["started"], shift(self.today, -6))
         while date <= yesterday:
             if date not in results:
+                # Phone data from today shows the phone has uploaded since
+                # midnight. Until then yesterday's may be missing its evening.
+                if date == yesterday and not self.day(self.today).phone:
+                    break
                 got = self.score(date)
-                if got.get("why") == "no phone data" and date == yesterday:
-                    break       # it may still arrive today
                 results[date] = got
                 log.info(f"result {date}: {got}")
             date = shift(date, 1)
@@ -477,10 +495,15 @@ class Run:
         if r["minutes"] < self.cfg["win_floor_minutes"]:
             body += f" You stayed under {hm(self.cfg['win_floor_minutes'])}."
         wins = sum(1 for x in results.values() if x.get("win"))
-        rewards = self.cfg["rewards"]
-        if rewards and wins % WINS_PER_REWARD == 0:
-            body += f" Treat earned: {rewards[(wins // WINS_PER_REWARD - 1) % len(rewards)]}."
-        self.deliver("result", "Yesterday was a win", body, "trophy")
+        # Counted from what was announced, so a treat earned on a day that got
+        # no message is named in the next one.
+        rewards, given = self.cfg["rewards"], self.state.get("rewards_given", 0)
+        earned = wins // WINS_PER_REWARD
+        if rewards and earned > given:
+            names = [rewards[i % len(rewards)] for i in range(given, earned)]
+            body += f" Treat earned: {', '.join(names)}."
+        if self.deliver("result", "Yesterday was a win", body, "trophy") and rewards:
+            self.state["rewards_given"] = max(earned, given)
 
 
 def main(args: list) -> int:
@@ -489,6 +512,7 @@ def main(args: list) -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler()] if dry else [logging.FileHandler(LOG_PATH)],
         force=True)
+    os.umask(0o077)
     config = common.load_config()
     if "--test" in args:
         send_ntfy(config, "Screen time alerts are on",

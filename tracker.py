@@ -284,7 +284,8 @@ def write_current(activity: ActivityState, start: datetime.datetime, now: dateti
     }
     try:
         tmp = CURRENT_FILE + ".tmp"
-        with open(tmp, "w") as f:
+        # Titles and URLs: readable by this user only, like logs/.
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(entry, f)
         os.replace(tmp, CURRENT_FILE)
     except OSError as e:

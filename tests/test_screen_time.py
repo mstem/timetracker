@@ -136,15 +136,23 @@ class Limits(Case):
 class Checkin(Case):
     def test_ahead(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 180), entry("2009-12-20", "20:00", 60)])
-        self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])
+        self.put("2009-12-21", [entry("2009-12-21", "09:00", 80), entry("2009-12-21", "13:40", 20)])
         self.assertEqual(self.at("2009-12-21 14:05"), ["1h20 less than yesterday"])
-        self.assertIn("by 14:05: 1h40, against 3h yesterday", self.out[0][1])
+        self.assertIn("by 14:00: 1h40, against 3h yesterday", self.out[0][1])
         self.assertEqual(self.at("2009-12-21 14:35"), [])
 
     def test_behind(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
-        self.put("2009-12-21", [entry("2009-12-21", "09:00", 100)])
+        self.put("2009-12-21", [entry("2009-12-21", "12:20", 100)])
         self.assertEqual(self.at("2009-12-21 14:05"), ["40m more than yesterday"])
+
+    def test_a_late_upload_does_not_look_like_less_phone_time(self):
+        same = [("09:00", 60), ("11:00", 30), ("12:00", 60), ("13:10", 50)]
+        self.put("2009-12-20", [entry("2009-12-20", t, m) for t, m in same])
+        self.put("2009-12-21", [entry("2009-12-21", t, m) for t, m in same[:2]])
+        self.assertEqual(self.at("2009-12-21 14:05"), [])
+        self.assertEqual(self.at("2009-12-21 16:05"), ["Level with yesterday"])
+        self.assertIn("by 11:30: 1h30, against 1h30", self.out[0][1])
 
     def test_only_in_the_afternoon(self):
         self.put("2009-12-20", [entry("2009-12-20", "09:00", 60)])
@@ -156,7 +164,7 @@ class Checkin(Case):
         self.trips = FakeTrips(travel={"2009-12-22"})
         self.put("2009-12-21", [entry("2009-12-21", "09:00", 120)])
         self.put("2009-12-22", [entry("2009-12-22", "09:00", 10)])
-        self.put("2009-12-23", [entry("2009-12-23", "09:00", 60)])
+        self.put("2009-12-23", [entry("2009-12-23", "09:00", 30), entry("2009-12-23", "13:30", 30)])
         self.assertEqual(self.at("2009-12-22 14:05"), [])
         self.assertEqual(self.at("2009-12-23 14:05"), ["1h less than Monday"])
 
@@ -175,6 +183,17 @@ class Results(Case):
         for k, m in mins.items():
             d = f"2009-12-{k[1:]}"
             self.put(d, [entry(d, "09:00", m)] if m else [])
+
+    def at(self, stamp):
+        # The phone has uploaded since midnight, unless a test says otherwise.
+        self.days.setdefault(stamp[:10], st.Day(stamp[:10], [entry(stamp[:10], "00:05", 1)], []))
+        return super().at(stamp)
+
+    def test_yesterday_waits_until_the_phone_has_uploaded_today(self):
+        self.play(d19=400, d20=170, d21=0)
+        self.assertEqual(self.at("2009-12-21 09:05"), [])
+        self.play(d20=420, d21=5)
+        self.assertEqual(self.at("2009-12-21 10:05"), ["Yesterday: 7h"])
 
     def test_win_and_streak(self):
         self.play(d19=400, d20=300, d21=290)
@@ -204,14 +223,9 @@ class Results(Case):
         self.at("2009-12-23 09:05")
         self.assertIn("10m less than Sunday. Streak: 2 days.", self.out[0][1])
 
-    def test_no_phone_data_is_no_win_and_may_still_arrive(self):
-        self.play(d19=400, d20=0)
-        self.assertEqual(self.at("2009-12-21 09:05"), [])
-        self.assertNotIn("2009-12-20", self.state["results"])
-        self.play(d20=300)
-        self.assertEqual(self.at("2009-12-21 11:05"), ["Yesterday was a win"])
-        self.play(d21=0, d22=290)
-        self.at("2009-12-23 09:05")
+    def test_no_phone_data_is_no_win(self):
+        self.play(d19=400, d20=300, d21=0, d22=290)
+        self.assertEqual(self.at("2009-12-23 09:05"), ["Yesterday was a win"])
         self.assertIsNone(self.state["results"]["2009-12-21"]["win"])
 
     def test_nothing_before_the_first_day(self):
@@ -231,6 +245,17 @@ class Results(Case):
         self.at("2009-12-23 09:05")
         self.assertIn("Treat earned: massage.", self.out[0][1])
 
+    def test_a_treat_earned_on_an_unannounced_day_is_named_next_time(self):
+        self.settings = {"rewards": ["massage", "cinema"]}
+        self.play(d18=410, d19=400, d20=390, d21=380, d22=370)
+        self.state["started"] = "2009-12-19"
+        self.at("2009-12-21 09:05")
+        self.at("2009-12-23 09:05")
+        self.assertIn("Treat earned: massage.", self.out[0][1])
+        self.play(d23=360)
+        self.at("2009-12-24 09:05")
+        self.assertNotIn("Treat", self.out[0][1])
+
 
 class TripDays(unittest.TestCase):
     def test_moves_and_zone_changes_are_travel_days(self):
@@ -245,6 +270,8 @@ class TripDays(unittest.TestCase):
                 got = [t.travel_day(d) for d in
                        ("2009-12-20", "2009-12-22", "2009-12-23", "2010-02-01", "2010-02-02")]
                 self.assertEqual(got, [False, True, False, False, True])
+                z.update({"2010-02-04": "Europe/Paris"})
+                self.assertFalse(t.travel_day("2010-02-03"))
                 self.assertTrue(t.on_trip("2009-12-20"))
                 self.assertFalse(t.on_trip("2010-02-01"))
 
@@ -256,8 +283,21 @@ class CurrentSession(unittest.TestCase):
             now = D(2009, 12, 22, 5, 0)
             a = tracker.ActivityState(source="app", app="Code", window="w", url=None, key="app:code")
             tracker.write_current(a, now - datetime.timedelta(minutes=30), now)
+            self.assertEqual(os.stat(tracker.CURRENT_FILE).st_mode & 0o777, 0o600)
             self.assertEqual(st.current_session(now)[0]["seconds"], 1800)
             self.assertEqual(st.current_session(now + datetime.timedelta(minutes=6)), [])
+
+
+class FetchDay(unittest.TestCase):
+    def test_a_session_over_midnight_is_shared_between_its_days(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(st.common, "LOGS_DIR", tmp), \
+                mock.patch.object(st.android_sync, "fetch_rows", return_value=[]):
+            with open(os.path.join(tmp, "2009-12-22.json"), "w") as f:
+                json.dump([mac("2009-12-21", "22:00", 210)], f)
+            now = D(2009, 12, 30)
+            got = [st.fetch_day(CFG, d, now).computer_minutes() for d in ("2009-12-21", "2009-12-22")]
+            self.assertEqual(got, [120, 90])
 
 
 if __name__ == "__main__":

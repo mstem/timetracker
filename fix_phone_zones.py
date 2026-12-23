@@ -116,7 +116,10 @@ def plan_day(config: dict, date: str, z: str, z_next: str) -> dict:
     return plan
 
 
-def apply_day(config: dict, plan: dict):
+def apply_day(config: dict, plan: dict) -> int:
+    """Make one day's changes. Returns how many new entries Kimai refused: the
+    day is still marked repaired, since a second run would repeat the rest."""
+    failed = 0
     date = plan["date"]
     for r, key, g in plan["move"]:
         begin, end = span(g)
@@ -137,10 +140,11 @@ def apply_day(config: dict, plan: dict):
             return (m.get("project") or config["default_project_id"],
                     m.get("activity") or config["default_activity_id"])
 
-        tracker._post_groups(config, date, dict(plan["add"]), resolve, tags="android")
+        _sent, failed = tracker._post_groups(config, date, dict(plan["add"]), resolve, tags="android")
     os.makedirs(BACKUP_DIR, exist_ok=True)
     shutil.copy2(android_sync.android_log_path(date), os.path.join(BACKUP_DIR, f"{date}.json"))
     android_sync.write_day(date, plan["entries"])
+    return failed
 
 
 def main(args: list) -> int:
@@ -194,10 +198,14 @@ def main(args: list) -> int:
     with open(snap, "w") as f:
         json.dump([r for p in plans for r in p["rows"]], f, indent=1, default=str)
     print(f"Snapshot: {snap}")
+    missing = 0
     for p in plans:
-        apply_day(config, p)
-        print(f"{p['date']} done")
-    return 0
+        failed = apply_day(config, p)
+        missing += failed
+        print(f"{p['date']} " + (f"{failed} NEW ENTRIES FAILED, add them by hand: "
+                                 f"{[(k, g['start'], g['seconds']) for k, g in p['add']]}"
+                                 if failed else "done"))
+    return 1 if missing else 0
 
 
 if __name__ == "__main__":

@@ -107,10 +107,14 @@ class PhoneTimes(ZonesCase):
         self.assertEqual(self.place("2009-12-15", "00:10", "14:50", "20:50", "23:50"),
                          ["15 00:10", "15 14:50", "15 20:50", "15 23:50"])
 
-    def test_flight_east_switches_in_the_quiet_stretch(self):
-        with mock.patch.dict(TRIP, {"2009-12-15": LIS, "2009-12-16": TYO}):
-            self.assertEqual(self.place("2009-12-15", "01:00", "07:00", "08:00", "20:00", "21:00"),
-                             ["15 01:00", "15 07:00", "15 08:00", "15 11:00", "15 12:00"])
+    def test_long_flight_east_lands_the_next_day_whatever_the_gaps(self):
+        self.assertEqual(self.place("2009-12-15", "05:00", "13:30", "18:00", "20:30"),
+                         ["15 05:00", "15 13:30", "15 18:00", "15 20:30"])
+
+    def test_short_flight_east_switches_in_the_quiet_stretch(self):
+        with mock.patch.dict(TRIP, {"2009-12-16": "Europe/Paris"}):
+            self.assertEqual(self.place("2009-12-15", "01:00", "08:00", "12:00", "13:00"),
+                             ["15 01:00", "15 08:00", "15 11:00", "15 12:00"])
 
     def test_flight_west_switches_in_the_quiet_stretch(self):
         self.assertEqual(self.place("2009-11-25", "00:20", "09:00", "10:00", "14:00", "15:00"),
@@ -147,6 +151,41 @@ class PhoneTimes(ZonesCase):
             self.assertEqual(android_sync.sync_day({**CFG, "android_sync_enabled": True},
                                                    "2009-12-22"), [])
         write.assert_not_called()
+
+
+class MeetingsOnce(ZonesCase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(calendar_sync, "SYNCED_PATH", os.path.join(self.tmp.name, "s.json"))
+        p.start()
+        self.addCleanup(p.stop)
+        self.posts = []
+
+    def sync(self, date, *starts, uid="a"):
+        found = [{"uid": uid, "summary": "Call", "guests": ["x@y"], "start": s,
+                  "end": s + datetime.timedelta(minutes=30)} for s in starts]
+        with mock.patch.object(calendar_sync, "qualifying_meetings", return_value=found), \
+                mock.patch.object(calendar_sync, "_classify_meeting", return_value=(1, 1)), \
+                mock.patch.object(calendar_sync.common, "ensure_kimai_tag"), \
+                mock.patch("builtins.print"), \
+                mock.patch.object(calendar_sync.common, "kimai_request",
+                                  side_effect=lambda c, m, p, b: self.posts.append(b["begin"])):
+            return calendar_sync.sync_day(CFG, date)
+
+    def test_a_meeting_in_two_days_windows_is_posted_once(self):
+        self.sync("2009-12-22", D(2009, 12, 22, 18))
+        self.assertEqual(len(self.sync("2009-12-23", D(2009, 12, 22, 18))), 1)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_record_from_before_counts_for_its_own_kimai_day(self):
+        calendar_sync._save_synced({"2009-12-22": ["a"]})
+        self.sync("2009-12-23", D(2009, 12, 22, 18), D(2009, 12, 23, 9))
+        self.assertEqual(self.posts, ["2009-12-23T09:00:00"])
+
+    def test_a_daily_series_is_posted_every_day(self):
+        self.sync("2009-12-22", D(2009, 12, 22, 9))
+        self.sync("2009-12-23", D(2009, 12, 23, 9))
+        self.assertEqual(len(self.posts), 2)
 
 
 if __name__ == "__main__":

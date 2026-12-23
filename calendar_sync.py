@@ -314,6 +314,27 @@ def _classify_meeting(config: dict, meeting: dict):
 # Public entrypoint (called by tracker.send_to_kimai)
 # ---------------------------------------------------------------------------
 
+def _meeting_id(m: dict) -> str:
+    """One occurrence of a meeting: every week of a series shares its uid."""
+    return f"{m['uid']}@{m['start']:%Y-%m-%dT%H:%MZ}"
+
+
+def _already_synced(synced: dict, date_str: str, m: dict, config: dict) -> bool:
+    """True when this occurrence is in Kimai, under this date or the one either
+    side: around a change of zone, neighboring days overlap. Older records hold
+    the uid alone and were taken from the Kimai user's day, so a neighbor's
+    counts only for a meeting that started in that day."""
+    day = datetime.date.fromisoformat(date_str)
+    for i in (0, -1, 1):
+        date = (day + datetime.timedelta(days=i)).isoformat()
+        done = synced.get(date, [])
+        if _meeting_id(m) in done:
+            return True
+        if m["uid"] in done and (i == 0 or common.kimai_local_time(m["start"], config)[:10] == date):
+            return True
+    return False
+
+
 def sync_day(config: dict, date_str: str) -> list:
     """Create Kimai timesheets for any not-yet-synced external meetings on
     `date_str`, and return the (start_utc, end_utc) intervals of ALL qualifying
@@ -335,7 +356,7 @@ def sync_day(config: dict, date_str: str) -> list:
 
     for m in meetings:
         intervals.append((m["start"], m["end"]))
-        if m["uid"] in done:
+        if _already_synced(synced, date_str, m, config):
             continue
 
         project_id, activity_id = _classify_meeting(config, m)
@@ -355,7 +376,7 @@ def sync_day(config: dict, date_str: str) -> list:
         }
         try:
             common.kimai_request(config, "POST", "/timesheets", body)
-            done.add(m["uid"])
+            done.add(_meeting_id(m))
             mins = int((m["end"] - m["start"]).total_seconds()) // 60
             log.info(f"Synced meeting [{date_str}] {m['summary']!r} → {mins}m (project {project_id}, activity {activity_id})")
             print(f"  ✓ meeting '{m['summary']}' — {mins} min")
