@@ -861,6 +861,11 @@ def cmd_send_android(date_str: str):
     print(f"Done — {sent} phone entries sent, {failed} failed.")
 
 
+def awake_clock() -> float:
+    """Seconds the machine has been awake. Stands still while macOS sleeps."""
+    return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+
 # ---------------------------------------------------------------------------
 # Tracker daemon
 # ---------------------------------------------------------------------------
@@ -874,6 +879,9 @@ class Tracker:
         self.activity_start: datetime.datetime | None = None
         self.is_idle: bool = False
         self._idle_probe_failing: bool = False
+        # Set by a sleep, cleared by the next input: the awake_clock() reading
+        # at the last poll before the machine slept.
+        self._slept_at: float | None = None
         self.current_date = datetime.date.today()
         if sent_state_is_legacy():
             backup = backup_sent_state()
@@ -1007,7 +1015,8 @@ class Tracker:
             log.info("Idle probe recovered — capture resumed")
             self._idle_probe_failing = False
 
-    def _gap_check(self, now: datetime.datetime, last_tick: datetime.datetime):
+    def _gap_check(self, now: datetime.datetime, last_tick: datetime.datetime,
+                   awake: float, last_awake: float):
         """Close out the current session if the clock jumped since the last poll.
 
         The loop ticks every POLL_INTERVAL seconds, so a gap of minutes means the
@@ -1016,6 +1025,10 @@ class Tracker:
         machine, so on the next tick the user looks active and the frontmost app
         is unchanged, and the whole sleep window gets billed to that app. Bill
         only up to the last tick we actually observed.
+
+        awake and last_awake are the awake_clock() readings at the same two
+        polls. A slow send also leaves a gap, and only a real sleep should wait
+        for input.
         """
         gap = (now - last_tick).total_seconds()
         if gap < SLEEP_GAP_SECONDS:
@@ -1030,6 +1043,24 @@ class Tracker:
             log.info(f"Clock jumped {gap / 60:.0f}m (machine asleep?)")
         # Treat the wake as a fresh start rather than a continuation.
         self.is_idle = True
+        if gap - (awake - last_awake) >= SLEEP_GAP_SECONDS:
+            self._slept_at = last_awake
+
+    def _waiting_for_input(self, awake: float, idle_seconds: float) -> bool:
+        """True after a sleep until the user touches the keyboard or mouse.
+
+        macOS wakes a closed laptop for about 45 seconds every 15 minutes to do
+        maintenance. HIDIdleTime stands still during sleep, so on those wakes
+        the last input still looks recent. awake_clock() stands still too, so
+        the two together place the last input before or after the sleep. The
+        keypress that wakes the machine counts as after.
+        """
+        if self._slept_at is None:
+            return False
+        if awake - idle_seconds <= self._slept_at:
+            return True
+        self._slept_at = None
+        return False
 
     def _check_midnight(self):
         today = datetime.date.today()
@@ -1057,12 +1088,14 @@ class Tracker:
         self._send_missed_days()
         last_retry = datetime.datetime.utcnow()
         last_tick = datetime.datetime.utcnow()
+        last_awake = awake_clock()
         last_shared = datetime.datetime.min
 
         while True:
             now = datetime.datetime.utcnow()
-            self._gap_check(now, last_tick)
-            last_tick = now
+            awake = awake_clock()
+            self._gap_check(now, last_tick, awake, last_awake)
+            last_tick, last_awake = now, awake
             self._check_midnight()
 
             # The midnight send often lands before the network is back after a
@@ -1081,6 +1114,8 @@ class Tracker:
                 continue
 
             idle_threshold = self.config.get("idle_threshold_seconds", common.DEFAULT_IDLE_THRESHOLD_SECONDS)
+            # Read before the probe: a slow probe must not make old input look new.
+            probed_at = awake_clock()
             idle_seconds = common.get_idle_seconds()
             if idle_seconds is None:
                 # Idle state unknown — bank what we have rather than guess the
@@ -1091,6 +1126,10 @@ class Tracker:
                 time.sleep(POLL_INTERVAL)
                 continue
             self._idle_probe_ok()
+
+            if self._waiting_for_input(probed_at, idle_seconds):
+                time.sleep(POLL_INTERVAL)
+                continue
 
             in_video = self.current_activity is not None and common.is_video_context(
                 self.current_activity.source, self.current_activity.app,
